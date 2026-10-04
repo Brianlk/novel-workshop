@@ -54,6 +54,10 @@ python -m venv .venv
 
 ## 启动命令
 
+方式一：双击项目根目录的 `start.bat`（自动激活虚拟环境并启动）。
+
+方式二：命令行启动：
+
 ```powershell
 .\.venv\Scripts\python -m desktop.main
 ```
@@ -70,20 +74,9 @@ python -m venv .venv
 
 ## 打包说明
 
-使用 PyInstaller 打包为单文件 EXE：
-
-```powershell
-.\.venv\Scripts\python -m pip install pyinstaller
-.\.venv\Scripts\python -m PyInstaller flora-editor.spec --noconfirm
-```
+当前版本不提供独立 EXE，最终交付方式为 `start.bat` 脚本启动（要求用户已安装 Python 3.10+ 并按上文安装依赖）。
 
 产物为 `dist/雨生编辑器.exe`，双击即可运行，无需安装 Python。也可直接运行打包脚本：
-
-```powershell
-.\build_exe.cmd
-```
-
-> 打包产物目录 `build/`、`dist/` 已加入 `.gitignore`。
 
 ## 重构说明
 
@@ -92,7 +85,7 @@ python -m venv .venv
 - **服务层**：Flask 降级方案替换为 FastAPI 应用工厂（`backend/app_factory.py`），uvicorn 运行在桌面进程内的 QThread 中，不再需要独立的 `flora-server.exe`。
 - **桌面端**：Tauri/Rust 壳与浏览器前端（`server/` 中的 JS/CSS/HTML）替换为 PySide6 原生 Qt 界面（`desktop/`），并新增看板、关系图谱、版本对比与导出视图。
 - **数据层**：Flask-SQLAlchemy 替换为独立的 SQLAlchemy 2.x ORM 与 Alembic 迁移（`backend/db/`）。
-- **打包**：从「两个 EXE + NSIS 安装包」简化为 PyInstaller 单文件 EXE。
+- **打包**：从「两个 EXE + NSIS 安装包」简化为 `start.bat` 脚本启动（PyInstaller 冻结方案在实测中不可用，已放弃）。
 
 旧代码（`server/`、`scripts/`、`src-tauri/`、Node 配置与旧测试）已归档至 `_legacy_backup/`，仅作参考，不再参与构建与测试。
 
