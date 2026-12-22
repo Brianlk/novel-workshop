@@ -85,3 +85,26 @@ def main() -> None:  # pragma: no cover - 开发模式独立启动入口
 
 if __name__ == "__main__":  # pragma: no cover
     main()
+
+
+# ---- 文风分类 API 与静态挂载（追加片段；上方既有定义和 8 个路由不变） ----
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+from backend.api import style_classifier  # noqa: E402
+
+_original_create_app = create_app
+
+
+def create_app(settings: Settings | None = None, engine=None) -> FastAPI:  # noqa: F811
+    """在原有应用上追加文风分类路由、reports 与 Web 演示页静态挂载。"""
+    app = _original_create_app(settings, engine)
+    app.include_router(style_classifier.router, prefix="/api")
+
+    reports_dir = Path("reports")
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/reports", StaticFiles(directory=reports_dir), name="reports")
+
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    if web_dir.is_dir():
+        app.mount("/web", StaticFiles(directory=web_dir), name="web")
+    return app

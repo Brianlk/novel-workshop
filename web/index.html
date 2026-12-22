@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>小说工坊 · 文风分类演示</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <main class="container">
+    <header class="page-header">
+      <h1>文风分类演示</h1>
+      <p>识别作者文风，并可选调用 LLM 完成完整生成链路。</p>
+    </header>
+
+    <section class="card">
+      <label for="text">输入文本</label>
+      <textarea id="text" rows="8" placeholder="粘贴一段中文文本，用于识别文风……"></textarea>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="provider">Provider</label>
+          <select id="provider"><option value="">加载中……</option></select>
+        </div>
+        <div class="field">
+          <label for="model">Model</label>
+          <input id="model" list="model-options" placeholder="先选择 Provider">
+          <datalist id="model-options"></datalist>
+        </div>
+        <div class="field">
+          <label for="apiKey">API Key</label>
+          <input id="apiKey" type="password" placeholder="输入访问密钥">
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="btnPredict" type="button">识别文风</button>
+        <button id="btnPipeline" type="button" class="primary">完整链路生成</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <section id="result" class="card" hidden>
+      <h2>结果</h2>
+      <div id="prediction"></div>
+      <div id="pipeline"></div>
+    </section>
+  </main>
+  <script src="static/app.js"></script>
+</body>
+</html>

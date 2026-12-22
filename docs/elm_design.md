@@ -1,0 +1,110 @@
+# ELM 文风分类器设计说明
+
+## 1. 概述
+
+本模块为「小说工坊」提供本地、轻量、可解释的作者文风识别能力。核心是**纯 NumPy 实现的极限学习机
+（Extreme Learning Machine, ELM）**：随机生成隐层权重，输出权重用 Moore-Penrose 伪逆一次性解析求解，
+训练速度快、无需梯度迭代与深度学习框架。训练、推理、Web 三方共享同一套 27 维特征顺序
+（`backend.ml.features_vec.FEATURE_ORDER`）。
+
+分工边界：**外部 LLM 只负责按参考文风生成正文；本地 ELM 负责作者识别与生成文风验证**。
+
+## 2. ELM 原理
+
+给定 \(N\) 个样本、\(D=27\) 维输入特征，隐层节点数 \(L\)（默认 64）：
+
+1. 随机初始化隐层权重 \(W \in \mathbb{R}^{D \times L}\) 与偏置 \(b \in \mathbb{R}^{1 \times L}\)，
+   元素取自 \(U(-1, 1)\)；由固定 `seed` 保证可复现。
+2. 用 Sigmoid 计算隐层输出矩阵（对 \(z\) 做 \([-500,500]\) 截断防溢出）：
+   \[
+   H = \sigma(XW + b), \qquad \sigma(z)=\frac{1}{1+e^{-z}}
+   \]
+3. 将整数类别标签转为 one-hot 目标矩阵 \(Y \in \mathbb{R}^{N \times C}\)，闭式求解输出权重：
+   \[
+   \beta = H^{+}Y = \mathrm{pinv}(H)\,Y
+   \]
+4. 预测时计算分数 \(S = H_{\text{test}}\beta\)，取 argmax 得类别；`predict_proba`
+   对分数做 softmax 得各类别概率分布。
+
+接口见 `backend/ml/elm.py`：`ELM(n_hidden=64, seed=None)` 提供 `fit` / `predict` /
+`predict_proba` / `save` / `load`。未训练时调用预测会抛 `RuntimeError`；输入维度不符抛 `ValueError`。
+
+## 3. 27 维特征定义
+
+特征口径来自 `backend.services.style_engine.features.StyleAnalyzer.analyze()`（纯本地单遍遍历计算，
+`FEATURE_VERSION = 1`），按顺序枚举为 `FEATURE_ORDER`，共 27 维；"rate" 类指标按每千有效字符计数
+（有效字符 = 非空白字符），极短/空文本缺失的键统一补 0。
+
+| 分组 | 维度 | 特征键 |
+|---|---|---|
+| rhythm（节奏） | 9 | `sentence_len_mean`、`sentence_len_std`、`sentence_len_cv`、`short_ratio`、`long_ratio`、`para_len_mean`、`para_len_cv`、`single_sentence_para_ratio`、`sentences_per_para` |
+| punct（标点） | 9 | `comma_k`、`period_k`、`semicolon_k`、`colon_k`、`question_k`、`exclamation_k`、`ellipsis_k`、`dash_k`、`quote_coverage` |
+| func（功能词） | 8 | `negation_k`、`contrast_k`、`causal_k`、`conditional_k`、`hedge_k`、`degree_k`、`modal_k`、`pronoun_k` |
+| dialogue（对白） | 1 | `ratio` |
+
+`backend.ml.features_vec` 提供 `feature_vector` / `vectorize` / `vectorize_many` /
+`validate_feature_order`，`FEATURE_DIM = 27`。`validate_feature_order()` 校验 `FEATURE_ORDER`
+与 `StyleAnalyzer` 实际产出键集合一致，防止口径漂移。
+
+## 4. 训练流程
+
+入口：`python -m backend.ml.train_elm --corpus-dir <目录> [选项]`。
+
+1. **数据获取**：`load_author_corpus` 读取多作者语料目录，每个 `.txt` 文件或一级子目录视为一位作者。
+2. **语料切片**：`slice_author_corpus` 用 `TextChunker(target_chars=800, min_chars=200)` 切成长片段，
+   每条作为带作者标签的 `LabeledSample`。
+3. **样本扩增**（可选，`--augment-times`，默认 0）：`augment_training_samples` 调用
+   `augment_text` 做同义词替换与句子乱序，仅作用于训练集，避免测试集泄漏。
+4. **划分**：`stratified_split` 按标签分层做 **8:2 训练/测试划分**（`train_ratio=0.8`，`seed=42`）。
+5. **向量化与编码**：`vectorize_samples` 生成 `(N, 27)` 特征矩阵与 `LabelEncoder` 整数标签。
+6. **训练与评估**：`ELM.fit` 解析求解；在训练集与测试集分别计算指标。
+7. **保存**：`ArtifactStore.save_model` 写出 `.npz` 模型与 `metrics.json`。
+
+评估脚本：`python -m backend.ml.evaluate_elm --corpus-dir <目录>` 重新加载模型与指标，
+在测试集上重评并尝试生成图表。
+
+## 5. 评估指标
+
+`classification_metrics`（`backend/ml/train_elm.py`）输出：
+
+- **准确率（accuracy）**：\(\mathrm{trace}(C) / \sum C\)，即 predictions 与真实标签一致比例。
+- **宏平均 F1（macro_f1）**：各类别 F1 的算术平均，等权对待每个作者。
+- **加权 F1（weighted_f1）**：以各类别支持数（support）为权重的 F1 加权平均。
+- **混淆矩阵（confusion_matrix）**：行=真实类别、列=预测类别，另含 `per_class` 的
+  precision / recall / F1 / support。
+
+指标写入 `<name>.metrics.json`（`ensure_ascii=False`，缩进两格），便于复现与答辩展示。
+
+## 6. 模型保存格式
+
+`ELM.save` 用 `np.savez` 写入 `.npz`，包含：`W`、`b`、`beta`、`classes`、`n_hidden`、
+`seed`、`feature_order`、`feature_version`。`ELM.load` 校验 `feature_order` 与
+`FEATURE_ORDER`、`feature_version` 与 `FEATURE_VERSION`，不一致时抛 `ValueError` 拒绝加载，
+保证训练端与推理/边缘端口径一致。`ArtifactStore` 统一管理 `<base_dir>/<name>.npz` 与
+`<base_dir>/<name>.metrics.json` 路径（默认 `ml_artifacts`）。
+
+## 7. 可视化与依赖说明
+
+`backend/viz/charts.py` 提供混淆矩阵热力图、特征分布直方图、文风雷达图与损失曲线，
+图片统一输出到 `ArtifactStore` 下的 `reports/` 子目录。**matplotlib 采用函数内延迟导入**：
+未安装时模块仍可导入，训练/评估/API 会捕获 `RuntimeError` 并跳过图表而不中断主流程。
+当前开发环境**未安装 matplotlib**，因此尚未生成任何图表；需先执行
+`pip install -r requirements-ml.txt` 安装依赖后才会出图，训练/评估脚本会打印
+`[跳过图表] matplotlib 未安装...` 提示。
+
+## 8. API 接口
+
+`backend/api/style_classifier.py`（`router` 前缀 `/classify`，由 `app_factory.py` 以 `/api` 挂载，
+`_load_model` 用 `lru_cache` 保证同一模型路径只加载一次）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/classify/health` | 返回 `status`、`feature_dim=27`、`feature_order` |
+| POST | `/api/classify/predict` | 单文本识别，返回 `author`、`probabilities`、`feature_dim` |
+| POST | `/api/classify/style-pipeline` | 完整风格生成链路：ELM 识别 → 参考片段检索 → Prompt 构建 → 外部 LLM 生成 → ELM 验证 + 雷达图 |
+
+错误码约定：空文本 / 未注册 `provider_id` / 空 API Key 返回 **422**；模型未训练返回 **503**；
+外部 LLM 调用失败或返回正文为空返回 **502**。Provider 列表由现有 `/api/providers` 提供，
+Web 端以下拉框选择，避免自由输入未注册 `provider_id`。
+
+`PromptSegment` 使用 `content`、`kind`（`system_prefix` / `example` / `constraint`），不使用 `priority`。
