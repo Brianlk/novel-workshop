@@ -32,7 +32,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         Base.metadata.create_all(engine)
 
     app = FastAPI(
-        title="Flora Editor 本地服务",
+        title="小说工坊 本地服务",
         version="2.0",
         docs_url=None,
         redoc_url=None,

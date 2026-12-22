@@ -75,7 +75,7 @@ class ExportService:
         book.set_identifier(f"flora-project-{project.id}")
         book.set_title(project.name)
         book.set_language("zh")
-        book.add_author("Flora Editor")
+        book.add_author("小说工坊")
 
         css = epub.EpubHtml(title="样式", file_name="style/main.css")
         css.content = EPUB_CSS

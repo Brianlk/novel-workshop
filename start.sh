@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==========================================================
-# CloudStudio 沙盒 — 雨生编辑器 (Flora Editor) 一键启动脚本
+# CloudStudio 沙盒 — 小说工坊 一键启动脚本
 # 自动安装依赖并启动 Flask 全栈服务
 #
 # 说明：本项目为 Flask 单服务架构（前端页面与 API 同端口），
@@ -14,7 +14,7 @@ YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
-APP_NAME="🌱 雨生编辑器 (Flora Editor)"
+APP_NAME="🌱 小说工坊"
 PORT="${FLORA_PORT:-8000}"
 
 echo -e "${CYAN}========================================${NC}"

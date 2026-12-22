@@ -34,7 +34,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self._client = client
         self._chapters: dict[int, dict] = {}
-        self.setWindowTitle("雨生编辑器")
+        self.setWindowTitle("小说工坊")
         self.resize(1280, 800)
         self._build_ui()
         self.reload_projects()

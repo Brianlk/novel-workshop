@@ -1,1 +1,1 @@
-"""Flora Editor v2 桌面端（PySide6）。"""
+"""小说工坊 v2 桌面端（PySide6）。"""
