@@ -41,28 +41,52 @@
 2. **特征提取 / 样本扩增**：`features_vec.vectorize` / `vectorize_many`；
    `augmentation.synonym_replace` / `shuffle_sentences` / `paraphrase_roundtrip` / `perturb_features`。
 3. **模型学习训练**：`dataset.stratified_split`（8:2）+ `elm.ELM.fit` + `train_elm.train` +
-   `train_elm.classification_metrics` + `evaluate_elm.evaluate`。
+   `train_elm.classification_metrics` + `evaluate_elm.evaluate`；`sweep_params.py` 做 10 组参数寻优。
+   语料为 `data/corpus` 四位公版作者（曹雪芹、施耐庵、吴承恩、罗贯中）正本小说，切片
+   `target_chars=800`、`min_chars=200`，原始样本 2854，扩增倍数 1 后训练集 4566、测试集 571。
+   最优参数 `hidden=512`、`augment_times=1`、`train_ratio=0.8`、`seed=42`，训练集准确率 0.9459、
+   测试集准确率 0.9177、宏平均 F1 0.9171、加权 F1 0.9180。
 4. **系统实现**：`style_classifier.router` 追加至 `app_factory.py`；`web/index.html`、
-   `web/static/app.js`、`web/static/style.css`；`viz/charts.py` 延迟导入 matplotlib。
+   `web/static/app.js`、`web/static/style.css`；`viz/charts.py` 延迟导入 matplotlib；
+   Web 端 `/api/classify/predict` 返回中文作者名与中文概率键。
 5. **测试与识别**：`test_elm.py`、`test_augmentation.py`、`test_classifier_api.py`；
-   `edge/pi_run.py` 离线识别。
+   `edge/pi_run.py` 离线识别（中文作者名映射，27 维特征推理耗时约 0.9 ms）。
 6. **总结**：设计文档 `docs/elm_design.md`、计划书、本报告与答辩 PPT 大纲。
 
 ## 五、实验结果分析与结论
 
-- **指标口径**：训练与评估脚本在测试集上输出准确率、宏平均 F1、加权 F1 与混淆矩阵，
-  并落盘至 `metrics.json`；具体数值取决于实际使用的多作者语料，运行
-  `python -m backend.ml.train_elm --corpus-dir <语料目录>` 即可复现。
-- **测试验证**：单元测试已全部通过（新增 23 个用例 + 原有 `tests/unit` 均通过），
+- **最优参数与指标**：参数寻优（10 组）确定的最优组合为 `hidden=512`、`augment_times=1`、
+  `train_ratio=0.8`、`seed=42`，训练集准确率 **0.9459**、测试集准确率 **91.77%**、宏平均 F1 **91.71%**、
+  加权 F1 0.9180。混淆矩阵（行=真实，列=预测，类别顺序 吴承恩、施耐庵、曹雪芹、罗贯中）：
+
+  ```
+  [[133, 1, 0, 0],
+   [0, 155, 7, 15],
+   [0, 8, 141, 4],
+   [0, 7, 5, 95]]
+  ```
+
+- **参数寻优分析**（引自 `ml_artifacts/sweep/sweep_results.md`，曲线见
+  `ml_artifacts/sweep/sweep_hidden.png`、`sweep_augment.png`、`sweep_train_ratio.png`）：
+  - 隐层节点（测试准确率 / 宏 F1）：64 `0.7968 / 0.7993` → 128 `0.8739 / 0.8744` →
+    256 `0.9107 / 0.9109` → 512 `0.9177 / 0.9171`。**为什么 512 更好**：隐层节点增多使
+    Sigmoid 随机特征映射的维度更高，伪逆解析解能拟合更复杂的作者文风边界，从 64 到 512 指标明显上升，
+    在 512 处趋于饱和且仍为最优。
+  - 扩增倍数：0 `0.8739 / 0.8744`、1 `0.8739 / 0.8744`、2 `0.8722 / 0.8727`。**扩增影响很小**：
+    同义词替换与句子乱序几乎不改变句长分布、标点频率、功能词密度等 27 维统计特征，因此文本层扩增
+    对特征向量的增益有限，扩增 2 反倒带来轻微噪声。
+  - 训练集比例：0.6 `0.8546 / 0.8560`、0.7 `0.8610 / 0.8618`、0.8 `0.8739 / 0.8744`。
+    **0.8 更好**：训练样本更多时隐层特征覆盖更充分、伪逆解更稳定，在测试集上泛化最好。
+- **图表归档**：主模型混淆矩阵、特征分布与文风雷达图位于
+  `ml_artifacts/reports/style_elm_confusion_matrix.png`、`style_elm_feature_distribution.png`、
+  `style_elm_style_radar.png`；三张参数寻优曲线位于 `ml_artifacts/sweep/`。
+- **测试验证**：单元测试已全部通过（含中文作者名映射与 metrics 缺失回退测试），
   Ruff 静态检查 `All checks passed`。这验证了 27 维特征口径、ELM 解析求解与 save/load 一致性、
   扩增函数输出类型/维度、API 边界码（422/503/502）、`_load_model` 单次加载与 `/api/providers` 下拉数据来源。
-- **可视化现状（如实说明）**：当前开发环境**未安装 matplotlib**，`backend/viz/charts.py`
-  采用延迟导入，因此在安装依赖前**尚未生成任何图表**；训练、评估与 API 会捕获 `RuntimeError`
-  打印 `[跳过图表]` 并继续运行，而 `style-pipeline` 通过 `radar_error` 优雅降级。
-  执行 `pip install -r requirements-ml.txt` 安装依赖后，才会生成混淆矩阵、特征分布与文风雷达图。
 - **结论**：ELM 以纯 NumPy 闭式求解实现快速、可解释的文风识别，与外部 LLM 生成能力形成
-  「本地识别 + 云端生成 + 本地验证」的协同架构；识别模型可离线部署到树莓派，兼顾低算力与可复现性。
-  主要局限是特征为统计型浅层特征，对题材与长篇语境的刻画有限；后续可在扩增策略与特征分组上继续优化。
+  「本地识别 + 云端生成 + 本地验证」的协同架构；Web 与边缘端均映射为中文作者名，推理耗时约 0.9 ms，
+  可离线部署到树莓派，兼顾低算力与可复现性。主要局限是特征为统计型浅层特征，对题材与长篇语境的刻画有限；
+  后续可在扩增策略与特征分组上继续优化。
 
 ## 六、感想
 

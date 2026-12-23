@@ -61,7 +61,30 @@
 7. **保存**：`ArtifactStore.save_model` 写出 `.npz` 模型与 `metrics.json`。
 
 评估脚本：`python -m backend.ml.evaluate_elm --corpus-dir <目录>` 重新加载模型与指标，
-在测试集上重评并尝试生成图表。
+在测试集上重评并尝试生成图表。参数寻优脚本：`python -m backend.ml.sweep_params --corpus-dir <目录>`
+在隐层节点、扩增倍数、训练集比例三组网格上自动实验并输出表格与曲线。
+
+### 4.1 实测数据与最优参数
+
+语料为 `data/corpus` 下四位公版作者正本小说：`曹雪芹.txt`、`施耐庵.txt`、`吴承恩.txt`、`罗贯中.txt`；
+切片 `target_chars=800`、`min_chars=200`，原始样本 2854 条，扩增倍数 1 后训练集 4566、测试集 571。
+参数寻优（10 组）得到的最优参数组合为 `hidden=512`、`augment_times=1`、`train_ratio=0.8`、`seed=42`，
+对应指标：训练集准确率 **0.9459**、测试集准确率 **0.9177**、宏平均 F1 **0.9171**、加权 F1 **0.9180**。
+
+混淆矩阵（行=真实，列=预测，类别顺序 吴承恩、施耐庵、曹雪芹、罗贯中）：
+
+```
+[[133, 1, 0, 0],
+ [0, 155, 7, 15],
+ [0, 8, 141, 4],
+ [0, 7, 5, 95]]
+```
+
+10 组参数寻优结果（测试集准确率 / 宏平均 F1）：隐层 64 `0.7968 / 0.7993`、128 `0.8739 / 0.8744`、
+256 `0.9107 / 0.9109`、512 `0.9177 / 0.9171`；扩增 0 `0.8739 / 0.8744`、1 `0.8739 / 0.8744`、
+2 `0.8722 / 0.8727`；训练比例 0.6 `0.8546 / 0.8560`、0.7 `0.8610 / 0.8618`、0.8 `0.8739 / 0.8744`。
+结论：隐层节点从 64 增到 512 指标明显上升；扩增倍数对 27 维统计特征影响很小；训练集比例 0.8 最佳。
+寻优曲线见 `ml_artifacts/sweep/sweep_hidden.png`、`sweep_augment.png`、`sweep_train_ratio.png`。
 
 ## 5. 评估指标
 
@@ -88,9 +111,10 @@
 `backend/viz/charts.py` 提供混淆矩阵热力图、特征分布直方图、文风雷达图与损失曲线，
 图片统一输出到 `ArtifactStore` 下的 `reports/` 子目录。**matplotlib 采用函数内延迟导入**：
 未安装时模块仍可导入，训练/评估/API 会捕获 `RuntimeError` 并跳过图表而不中断主流程。
-当前开发环境**未安装 matplotlib**，因此尚未生成任何图表；需先执行
-`pip install -r requirements-ml.txt` 安装依赖后才会出图，训练/评估脚本会打印
-`[跳过图表] matplotlib 未安装...` 提示。
+当前环境已安装 matplotlib 并生成图表：主模型图表位于
+`ml_artifacts/reports/style_elm_confusion_matrix.png`、`style_elm_feature_distribution.png`、
+`style_elm_style_radar.png`；参数寻优曲线位于 `ml_artifacts/sweep/sweep_hidden.png`、
+`sweep_augment.png`、`sweep_train_ratio.png`。
 
 ## 8. API 接口
 
@@ -100,11 +124,16 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/classify/health` | 返回 `status`、`feature_dim=27`、`feature_order` |
-| POST | `/api/classify/predict` | 单文本识别，返回 `author`、`probabilities`、`feature_dim` |
+| POST | `/api/classify/predict` | 单文本识别，返回 `predicted_author`、`predicted_index`、`probabilities`、`class_names`、`feature_dim` 及兼容字段 `author` |
 | POST | `/api/classify/style-pipeline` | 完整风格生成链路：ELM 识别 → 参考片段检索 → Prompt 构建 → 外部 LLM 生成 → ELM 验证 + 雷达图 |
 
 错误码约定：空文本 / 未注册 `provider_id` / 空 API Key 返回 **422**；模型未训练返回 **503**；
 外部 LLM 调用失败或返回正文为空返回 **502**。Provider 列表由现有 `/api/providers` 提供，
 Web 端以下拉框选择，避免自由输入未注册 `provider_id`。
+
+**中文作者名映射**：模型同目录的 `<name>.metrics.json` 中 `classes` 列表保存作者名顺序，
+Web 端 `/api/classify/predict` 与边缘端 `edge/pi_run.py` 均通过 `@lru_cache` 读取该列表，
+把 `ELM.classes_` 的整数索引映射成中文作者名，概率字典键也同步为中文名；
+metrics.json 缺失或损坏时回退为字符串索引，不中断识别。
 
 `PromptSegment` 使用 `content`、`kind`（`system_prefix` / `example` / `constraint`），不使用 `priority`。
