@@ -1,0 +1,132 @@
+{
+  "model": "elm",
+  "feature_version": 1,
+  "feature_dim": 27,
+  "feature_order": [
+    "rhythm.sentence_len_mean",
+    "rhythm.sentence_len_std",
+    "rhythm.sentence_len_cv",
+    "rhythm.short_ratio",
+    "rhythm.long_ratio",
+    "rhythm.para_len_mean",
+    "rhythm.para_len_cv",
+    "rhythm.single_sentence_para_ratio",
+    "rhythm.sentences_per_para",
+    "punct.comma_k",
+    "punct.period_k",
+    "punct.semicolon_k",
+    "punct.colon_k",
+    "punct.question_k",
+    "punct.exclamation_k",
+    "punct.ellipsis_k",
+    "punct.dash_k",
+    "punct.quote_coverage",
+    "func.negation_k",
+    "func.contrast_k",
+    "func.causal_k",
+    "func.conditional_k",
+    "func.hedge_k",
+    "func.degree_k",
+    "func.modal_k",
+    "func.pronoun_k",
+    "dialogue.ratio"
+  ],
+  "n_hidden": 128,
+  "seed": 42,
+  "train_ratio": 0.8,
+  "augment_times": 1,
+  "target_chars": 800,
+  "min_chars": 200,
+  "classes": [
+    "吴承恩",
+    "施耐庵",
+    "曹雪芹",
+    "罗贯中"
+  ],
+  "n_samples": 2854,
+  "n_train": 4566,
+  "n_test": 571,
+  "train_accuracy": 0.871003,
+  "test_accuracy": 0.873905,
+  "macro_f1": 0.874389,
+  "weighted_f1": 0.875015,
+  "confusion_matrix": [
+    [
+      133,
+      0,
+      0,
+      1
+    ],
+    [
+      0,
+      132,
+      9,
+      36
+    ],
+    [
+      1,
+      9,
+      137,
+      6
+    ],
+    [
+      0,
+      7,
+      3,
+      97
+    ]
+  ],
+  "per_class": {
+    "吴承恩": {
+      "precision": 0.992537,
+      "recall": 0.992537,
+      "f1": 0.992537,
+      "support": 134
+    },
+    "施耐庵": {
+      "precision": 0.891892,
+      "recall": 0.745763,
+      "f1": 0.812308,
+      "support": 177
+    },
+    "曹雪芹": {
+      "precision": 0.919463,
+      "recall": 0.895425,
+      "f1": 0.907285,
+      "support": 153
+    },
+    "罗贯中": {
+      "precision": 0.692857,
+      "recall": 0.906542,
+      "f1": 0.785425,
+      "support": 107
+    }
+  },
+  "train_confusion_matrix": [
+    [
+      1064,
+      0,
+      6,
+      2
+    ],
+    [
+      16,
+      1049,
+      65,
+      284
+    ],
+    [
+      12,
+      50,
+      1092,
+      66
+    ],
+    [
+      4,
+      56,
+      28,
+      772
+    ]
+  ],
+  "confusion_matrix_image": "ml_artifacts\\reports\\style_elm_confusion_matrix.png"
+}

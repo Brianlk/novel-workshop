@@ -1,0 +1,122 @@
+[
+  {
+    "param": "hidden",
+    "param_label": "隐层节点数",
+    "param_value": 64,
+    "hidden": 64,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.793912,
+    "test_accuracy": 0.796848,
+    "macro_f1": 0.799347,
+    "weighted_f1": 0.803068
+  },
+  {
+    "param": "hidden",
+    "param_label": "隐层节点数",
+    "param_value": 128,
+    "hidden": 128,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.871003,
+    "test_accuracy": 0.873905,
+    "macro_f1": 0.874389,
+    "weighted_f1": 0.875015
+  },
+  {
+    "param": "hidden",
+    "param_label": "隐层节点数",
+    "param_value": 256,
+    "hidden": 256,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.931669,
+    "test_accuracy": 0.910683,
+    "macro_f1": 0.910919,
+    "weighted_f1": 0.910652
+  },
+  {
+    "param": "hidden",
+    "param_label": "隐层节点数",
+    "param_value": 512,
+    "hidden": 512,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.945905,
+    "test_accuracy": 0.917688,
+    "macro_f1": 0.917089,
+    "weighted_f1": 0.917971
+  },
+  {
+    "param": "augment_times",
+    "param_label": "扩增倍数",
+    "param_value": 0,
+    "hidden": 128,
+    "augment_times": 0,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.87385,
+    "test_accuracy": 0.873905,
+    "macro_f1": 0.874389,
+    "weighted_f1": 0.875015
+  },
+  {
+    "param": "augment_times",
+    "param_label": "扩增倍数",
+    "param_value": 1,
+    "hidden": 128,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.871003,
+    "test_accuracy": 0.873905,
+    "macro_f1": 0.874389,
+    "weighted_f1": 0.875015
+  },
+  {
+    "param": "augment_times",
+    "param_label": "扩增倍数",
+    "param_value": 2,
+    "hidden": 128,
+    "augment_times": 2,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.871806,
+    "test_accuracy": 0.872154,
+    "macro_f1": 0.872681,
+    "weighted_f1": 0.873285
+  },
+  {
+    "param": "train_ratio",
+    "param_label": "训练集比例",
+    "param_value": 0.6,
+    "hidden": 128,
+    "augment_times": 1,
+    "train_ratio": 0.6,
+    "train_accuracy": 0.877336,
+    "test_accuracy": 0.854641,
+    "macro_f1": 0.855977,
+    "weighted_f1": 0.855007
+  },
+  {
+    "param": "train_ratio",
+    "param_label": "训练集比例",
+    "param_value": 0.7,
+    "hidden": 128,
+    "augment_times": 1,
+    "train_ratio": 0.7,
+    "train_accuracy": 0.873874,
+    "test_accuracy": 0.860981,
+    "macro_f1": 0.861845,
+    "weighted_f1": 0.860924
+  },
+  {
+    "param": "train_ratio",
+    "param_label": "训练集比例",
+    "param_value": 0.8,
+    "hidden": 128,
+    "augment_times": 1,
+    "train_ratio": 0.8,
+    "train_accuracy": 0.871003,
+    "test_accuracy": 0.873905,
+    "macro_f1": 0.874389,
+    "weighted_f1": 0.875015
+  }
+]
