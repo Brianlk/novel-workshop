@@ -35,7 +35,9 @@ def trained_model_dir(tmp_path):
     X = rng.uniform(0, 5, size=(12, FEATURE_DIM))
     y = np.array([0, 1] * 6)
     model = ELM(n_hidden=8, seed=7).fit(X, y)
-    ArtifactStore(tmp_path).save_model(model, {"test_accuracy": 1.0, "classes": [0, 1]})
+    ArtifactStore(tmp_path).save_model(
+        model, {"test_accuracy": 1.0, "classes": ["吴承恩", "施耐庵"]}
+    )
     return tmp_path
 
 
@@ -93,7 +95,28 @@ def test_predict_success(client, trained_model_dir):
     assert response.status_code == 200
     body = response.json()
     assert body["feature_dim"] == 27
-    assert body["author"] in {"0", "1"}
+    assert body["class_names"] == ["吴承恩", "施耐庵"]
+    assert body["predicted_author"] in {"吴承恩", "施耐庵"}
+    assert body["predicted_index"] in {0, 1}
+    assert body["author"] == body["predicted_author"]
+    assert set(body["probabilities"]) == {"吴承恩", "施耐庵"}
+    assert sum(body["probabilities"].values()) == pytest.approx(1.0)
+
+
+def test_predict_fallback_to_index_without_metrics(client, tmp_path):
+    rng = np.random.default_rng(7)
+    X = rng.uniform(0, 5, size=(12, FEATURE_DIM))
+    y = np.array([0, 1] * 6)
+    ELM(n_hidden=8, seed=7).fit(X, y).save(tmp_path / "style_elm.npz")
+    response = client.post(
+        "/api/classify/predict",
+        json={"text": "天空阴沉，他感到压力。", "artifacts_dir": str(tmp_path)},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["class_names"] is None
+    assert body["predicted_author"] in {"0", "1"}
+    assert body["predicted_index"] in {0, 1}
     assert set(body["probabilities"]) == {"0", "1"}
     assert sum(body["probabilities"].values()) == pytest.approx(1.0)
 
@@ -117,8 +140,12 @@ def test_pipeline_success_and_graceful_chart_degradation(client, trained_model_d
     assert response.status_code == 200
     body = response.json()
     assert body["generated_text"] == "这是一段生成的中文正文。"
-    assert body["author"] in {"0", "1"}
-    assert body["generated_author"] in {"0", "1"}
+    assert body["class_names"] == ["吴承恩", "施耐庵"]
+    assert body["original_author"] in {"吴承恩", "施耐庵"}
+    assert body["generated_author"] in {"吴承恩", "施耐庵"}
+    assert body["author"] == body["original_author"]
+    assert set(body["original_probabilities"]) == {"吴承恩", "施耐庵"}
+    assert set(body["generated_probabilities"]) == {"吴承恩", "施耐庵"}
     assert "模仿" in body["prompt"]
     # matplotlib 缺失时允许优雅降级，不应导致崩溃
     assert body["radar_image"] is not None or body["radar_error"] is not None

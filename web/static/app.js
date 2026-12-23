@@ -68,12 +68,20 @@ function radarUrl(path) {
   return `/reports/${encodeURIComponent(name)}`;
 }
 
+function predictionAuthor(data) {
+  return data.predicted_author ?? data.original_author ?? data.author ?? "";
+}
+
+function predictionProbabilities(data) {
+  return data.probabilities ?? data.original_probabilities ?? {};
+}
+
 function renderPrediction(data) {
   el("result").hidden = false;
   el("prediction").innerHTML = `
     <h3>文风识别</h3>
-    <p>预测作者：<strong>${escapeHtml(data.author)}</strong></p>
-    <div class="chips">${probabilityHtml(data.probabilities)}</div>`;
+    <p>预测作者：<strong>${escapeHtml(predictionAuthor(data))}</strong></p>
+    <div class="chips">${probabilityHtml(predictionProbabilities(data))}</div>`;
 }
 
 function renderPipeline(data) {
@@ -86,12 +94,12 @@ function renderPipeline(data) {
     .join("");
   el("pipeline").innerHTML = `
     <h3>完整链路</h3>
-    <p>原文风格：<strong>${escapeHtml(data.author)}</strong></p>
-    <div class="chips">${probabilityHtml(data.probabilities)}</div>
+    <p>原文风格：<strong>${escapeHtml(data.original_author ?? data.author ?? "")}</strong></p>
+    <div class="chips">${probabilityHtml(data.original_probabilities ?? data.probabilities)}</div>
     <h4>提示词</h4><pre>${escapeHtml(data.prompt)}</pre>
     <h4>参考片段</h4><ol>${references || "<li class=\"muted\">无</li>"}</ol>
     <h4>生成文本</h4><pre>${escapeHtml(data.generated_text)}</pre>
-    <p>生成文风格：<strong>${escapeHtml(data.generated_author)}</strong></p>
+    <p>生成文风格：<strong>${escapeHtml(data.generated_author ?? "")}</strong></p>
     <div class="chips">${probabilityHtml(data.generated_probabilities)}</div>
     <h4>文风雷达图</h4>${radar}`;
 }

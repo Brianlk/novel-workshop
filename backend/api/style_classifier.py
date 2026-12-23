@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -60,15 +62,47 @@ def _get_model(artifacts_dir: str | None, name: str) -> ELM:
         raise HTTPException(status_code=503, detail=f"文风分类模型不可用：{exc}") from exc
 
 
-def _predict_style(model: ELM, text: str) -> tuple[str, dict[str, float]]:
+@lru_cache(maxsize=8)
+def _load_class_names(artifacts_dir: str, name: str) -> list[str] | None:
+    """读取 <artifacts_dir>/<name>.metrics.json 的 classes 列表，缓存避免重复读盘。
+
+    文件缺失、JSON 损坏或 classes 缺失/为空时返回 None，调用方回退为字符串索引。
+    """
+    metrics_path = Path(artifacts_dir) / f"{name}.metrics.json"
+    try:
+        data = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    classes = data.get("classes")
+    if not isinstance(classes, list) or not classes:
+        return None
+    return [str(item) for item in classes]
+
+
+def _get_class_names(artifacts_dir: str | None, name: str) -> list[str] | None:
+    directory = str(artifacts_dir or ArtifactStore().base_dir)
+    return _load_class_names(directory, name)
+
+
+def _predict_style(
+    model: ELM, text: str, class_names: Sequence[str] | None = None
+) -> tuple[str, int, dict[str, float]]:
+    """返回 (作者名, 整数索引, 作者名->概率)。class_names 不可用时回退字符串索引。"""
     vector = vectorize(text).reshape(1, FEATURE_DIM)
     label = int(model.predict(vector)[0])
     probabilities = model.predict_proba(vector)[0]
-    classes = model.classes_ if model.classes_ is not None else []
+    classes = list(model.classes_) if model.classes_ is not None else [label]
+    if class_names and len(class_names) >= len(classes):
+        names = [str(class_names[index]) for index in range(len(classes))]
+    else:
+        names = [str(item) for item in classes]
+    predicted_author = names[classes.index(label)] if label in classes else str(label)
     distribution = {
-        str(author): round(float(score), 6) for author, score in zip(classes, probabilities)
+        name: round(float(score), 6) for name, score in zip(names, probabilities)
     }
-    return str(label), distribution
+    return predicted_author, label, distribution
 
 
 def _retrieve_similar(
@@ -113,8 +147,16 @@ def predict(request: PredictRequest) -> dict:
     if not text:
         raise HTTPException(status_code=422, detail="文本不能为空")
     model = _get_model(request.artifacts_dir, request.name)
-    author, distribution = _predict_style(model, text)
-    return {"author": author, "probabilities": distribution, "feature_dim": FEATURE_DIM}
+    class_names = _get_class_names(request.artifacts_dir, request.name)
+    author, index, distribution = _predict_style(model, text, class_names)
+    return {
+        "predicted_author": author,
+        "predicted_index": index,
+        "probabilities": distribution,
+        "class_names": class_names,
+        "feature_dim": FEATURE_DIM,
+        "author": author,
+    }
 
 
 @router.post("/style-pipeline")
@@ -132,7 +174,8 @@ def style_pipeline(
         raise HTTPException(status_code=422, detail="API Key 不能为空")
 
     model = _get_model(request.artifacts_dir, request.name)
-    author, distribution = _predict_style(model, text)
+    class_names = _get_class_names(request.artifacts_dir, request.name)
+    author, index, distribution = _predict_style(model, text, class_names)
     references = _retrieve_similar(session, text, request.corpus_id, request.reference_texts)
 
     segments = [
@@ -167,7 +210,9 @@ def style_pipeline(
     if not result.text or not result.text.strip():
         raise HTTPException(status_code=502, detail="LLM 返回正文为空，请检查模型或服务商响应")
 
-    generated_author, generated_distribution = _predict_style(model, result.text)
+    generated_author, generated_index, generated_distribution = _predict_style(
+        model, result.text, class_names
+    )
     radar_image: str | None = None
     radar_error: str | None = None
     try:
@@ -185,13 +230,18 @@ def style_pipeline(
         radar_error = str(exc)
 
     return {
+        "original_author": author,
+        "original_probabilities": distribution,
         "author": author,
         "probabilities": distribution,
+        "predicted_index": index,
+        "class_names": class_names,
         "references": references,
         "prompt": built.text,
         "generated_text": result.text,
         "generated_author": generated_author,
         "generated_probabilities": generated_distribution,
+        "generated_index": generated_index,
         "radar_image": radar_image,
         "radar_error": radar_error,
     }
