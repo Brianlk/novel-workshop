@@ -134,21 +134,269 @@ def test_pipeline_llm_empty_text_returns_502(client, trained_model_dir):
     assert "正文为空" in response.json()["detail"]
 
 
-def test_pipeline_success_and_graceful_chart_degradation(client, trained_model_dir):
-    client.app.state.llm_transport = _fake_transport("这是一段生成的中文正文。")
-    response = client.post("/api/classify/style-pipeline", json=_pipeline_payload(trained_model_dir))
+def test_pipeline_success_and_graceful_chart_degradation(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    corpus_dir = trained_model_dir / "corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "吴承恩.txt").write_text("吴承恩范文片段：山风掠过松林，石阶上留下斑驳的影子。", encoding="utf-8")
+    (corpus_dir / "施耐庵.txt").write_text("施耐庵范文片段：雪落在破庙的檐角，屋内炉火将熄未熄。", encoding="utf-8")
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: corpus_dir)
+
+    client.app.state.llm_transport = _fake_transport("这是一段生成的中文正文。" * 40)
+    source_text = "那夜风雨大作，他独自坐在窗前，想起多年前的那场离别。"
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=source_text, requirement="续写主人公的回忆，突出孤寂感"),
+    )
     assert response.status_code == 200
     body = response.json()
-    assert body["generated_text"] == "这是一段生成的中文正文。"
+    assert body["generated_text"] == "这是一段生成的中文正文。" * 40
     assert body["class_names"] == ["吴承恩", "施耐庵"]
     assert body["original_author"] in {"吴承恩", "施耐庵"}
     assert body["generated_author"] in {"吴承恩", "施耐庵"}
     assert body["author"] == body["original_author"]
     assert set(body["original_probabilities"]) == {"吴承恩", "施耐庵"}
     assert set(body["generated_probabilities"]) == {"吴承恩", "施耐庵"}
-    assert "模仿" in body["prompt"]
-    # matplotlib 缺失时允许优雅降级，不应导致崩溃
-    assert body["radar_image"] is not None or body["radar_error"] is not None
+    # 提示词必须包含输入原文、识别出的作者风格与用户写作要求
+    assert source_text in body["prompt"]
+    assert "续写主人公的回忆，突出孤寂感" in body["prompt"]
+    assert body["original_author"] in body["prompt"]
+    # 参考片段兜底来自 data/corpus/<作者>.txt
+    assert body["references"]
+    assert any("范文片段" in ref for ref in body["references"])
+    # 雷达图返回 /reports/ 开头的浏览器可访问 URL，或给出明确错误
+    assert body["radar_image"] is None or body["radar_image"].startswith("/reports/")
+    if body["radar_image"]:
+        assert client.get(body["radar_image"]).status_code == 200
+        from pathlib import Path
+
+        Path("reports", body["radar_image"].rsplit("/", 1)[-1]).unlink(missing_ok=True)
+    else:
+        assert body["radar_error"]
+
+
+def test_pipeline_default_requirement_and_source_truncation(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: trained_model_dir / "nonexistent")
+    client.app.state.llm_transport = _fake_transport("生成的正文。")
+    long_text = "甲" * 2200
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=long_text),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert "600-800 字" in body["prompt"]
+    assert "甲" * 1500 in body["prompt"]
+    assert "甲" * 1501 not in body["prompt"]
+    assert body["references"] == []
+
+
+def test_style_guidance_and_effective_requirement():
+    from backend.api import style_classifier as sc
+
+    luo = sc._style_guidance("罗贯中")
+    assert "史传叙事" in luo and "一整段" in luo
+    assert "禁止使用" in luo and "句号和分号" in luo
+    assert "对白占比低" not in luo
+    assert "对白多" in sc._style_guidance("施耐庵")
+    assert "神魔志怪" in sc._style_guidance("吴承恩")
+    assert "长句铺陈" in sc._style_guidance("曹雪芹")
+    assert sc._style_guidance("未知作者")
+
+    # 未指定篇幅时默认 600-800 字
+    assert "600-800 字" in sc._effective_requirement(None)
+    assert "600-800 字" in sc._effective_requirement("续写结局")
+    # 用户已指定篇幅时保留用户要求
+    assert sc._effective_requirement("写 400-500 字收尾") == "写 400-500 字收尾"
+
+
+def test_evaluate_consistency_three_branches():
+    from backend.api import style_classifier as sc
+
+    base = np.zeros(FEATURE_DIM)
+    same = np.ones(FEATURE_DIM)
+
+    # 分支 a：target_prob >= 0.35
+    ok, reason, prob, cos, rank = sc._evaluate_consistency(
+        "罗贯中", {"罗贯中": 0.41, "施耐庵": 0.40, "吴承恩": 0.10, "曹雪芹": 0.09}, base, base
+    )
+    assert ok is True and "target_prob=0.41 >= 0.35" in reason
+    assert prob == pytest.approx(0.41) and rank == 1
+
+    # 分支 b：排名前 2 且与最高概率差 <= 0.15（余弦为 0，target_prob < 0.35）
+    ok, reason, prob, cos, rank = sc._evaluate_consistency(
+        "罗贯中", {"施耐庵": 0.45, "罗贯中": 0.32, "吴承恩": 0.13, "曹雪芹": 0.10}, base, same
+    )
+    assert ok is True and "rank=2" in reason and "gap=0.13 <= 0.15" in reason
+    assert prob == pytest.approx(0.32) and cos == pytest.approx(0.0)
+
+    # 分支 c：余弦相似度 >= 0.85（目标概率低且排名靠后）
+    ok, reason, prob, cos, rank = sc._evaluate_consistency(
+        "罗贯中", {"施耐庵": 0.60, "曹雪芹": 0.25, "吴承恩": 0.10, "罗贯中": 0.05}, same, same * 0.9
+    )
+    assert ok is True and "cosine=1.00 >= 0.85" in reason
+    assert prob == pytest.approx(0.05) and cos == pytest.approx(1.0) and rank == 4
+
+    # 三条均不满足
+    ok, reason, prob, cos, _ = sc._evaluate_consistency(
+        "罗贯中", {"施耐庵": 0.70, "曹雪芹": 0.20, "吴承恩": 0.08, "罗贯中": 0.02}, base, same
+    )
+    assert ok is False and "target_prob=0.02 < 0.35" in reason
+    assert prob == pytest.approx(0.02) and cos == pytest.approx(0.0)
+
+
+def _cleanup_radar(body):
+    from pathlib import Path
+
+    if body.get("radar_image"):
+        Path("reports", body["radar_image"].rsplit("/", 1)[-1]).unlink(missing_ok=True)
+
+
+def test_pipeline_retry_when_generated_author_mismatches(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    corpus_dir = trained_model_dir / "lumu_corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "吴承恩.txt").write_text(
+        "却说那大圣按住云头，睁火眼金睛看时，只见一派奇山异水，"
+        "松柏森森，瑶草琪花，端的别是一洞天。" * 20,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: corpus_dir)
+
+    source_text = "却说天下大势，分久必合，合久必分，自秦汉以来，多少兴亡。"
+    # 第一版：现代代词高、段落碎、问号多，被识别为施耐庵且余弦低
+    wrong_version = (
+        "我告诉你，你怎么还不明白？他自己都不肯走，我们又能怎样？\n\n"
+        "这事儿太奇怪了，那家伙到底想干什么？你说呢！"
+    )
+    # 第二版：单段、无现代代词、句号分号密集，与原文特征接近
+    corrected_version = (
+        "却说天下大势，分久必合，合久必分；自秦汉以来，多少兴亡，皆由乱而生，"
+        "因治而散；诸侯各据一方，彼此攻伐不息，遂使生民涂炭，史册所载，历历可考；"
+        "至若桓灵失政，宦官擅权，朝纲既坏，四方遂起兵戈。"
+    )
+    responses = [wrong_version, corrected_version]
+    prompts: list[str] = []
+    calls = {"count": 0}
+
+    def retry_transport(url, headers, payload, timeout):
+        prompts.append(payload["messages"][0]["content"])
+        content = responses[min(calls["count"], len(responses) - 1)]
+        calls["count"] += 1
+        return {"choices": [{"message": {"content": content}}]}
+
+    client.app.state.llm_transport = SimpleNamespace(post_json=retry_transport)
+
+    def fake_predict_style(model, text, class_names=None):
+        if text == source_text or text == corrected_version:
+            return "吴承恩", 0, {"吴承恩": 0.9, "施耐庵": 0.1}
+        return "施耐庵", 1, {"吴承恩": 0.12, "施耐庵": 0.88}
+
+    monkeypatch.setattr(sc, "_predict_style", fake_predict_style)
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=source_text),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["original_author"] == "吴承恩"
+    assert calls["count"] == 2
+    assert body["retry_used"] is True
+    assert body["attempts"] == 2
+    assert body["generated_text"] == corrected_version
+    assert body["generated_author"] == body["original_author"]
+    assert body["style_consistent"] is True
+    assert "target_prob=0.90 >= 0.35" in body["consistency_reason"]
+    assert body["target_author_prob"] == pytest.approx(0.9)
+    assert "600-800 字" in prompts[0] and "600-800 字" in prompts[1]
+    # 定量反馈包含具体特征数值与目标均值
+    feedback = body["retry_feedback"]
+    assert feedback and "上一版被识别为 施耐庵" in feedback
+    assert "func.pronoun_k=" in feedback and "（目标≈" in feedback
+    assert feedback.count("（目标≈") == 4  # Top 4 偏差维度均带具体数值
+    assert "一整段" in feedback and "600-800 字" in feedback
+    assert feedback in prompts[1]
+    _cleanup_radar(body)
+
+
+def test_pipeline_retry_still_inconsistent_returns_false(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: trained_model_dir / "nonexistent")
+    bad = "我告诉你，你怎么还不明白？他自己都不肯走，我们又能怎样？"
+    calls = {"count": 0}
+
+    def bad_transport(url, headers, payload, timeout):
+        calls["count"] += 1
+        return {"choices": [{"message": {"content": bad}}]}
+
+    client.app.state.llm_transport = SimpleNamespace(post_json=bad_transport)
+    source_text = "却说群雄逐鹿，天下大势分久必合。"
+
+    def fake_predict_style(model, text, class_names=None):
+        if text == source_text:
+            return "吴承恩", 0, {"吴承恩": 0.9, "施耐庵": 0.1}
+        return "施耐庵", 1, {"吴承恩": 0.05, "施耐庵": 0.95}
+
+    monkeypatch.setattr(sc, "_predict_style", fake_predict_style)
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=source_text),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert calls["count"] == 2
+    assert body["retry_used"] is True
+    assert body["attempts"] == 2
+    assert body["style_consistent"] is False
+    assert "target_prob=0.05 < 0.35" in body["consistency_reason"]
+    assert body["retry_feedback"] and "func.pronoun_k=" in body["retry_feedback"]
+    _cleanup_radar(body)
+
+
+def test_pipeline_no_retry_when_author_matches(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: trained_model_dir / "nonexistent")
+    calls = {"count": 0}
+
+    def single_transport(url, headers, payload, timeout):
+        calls["count"] += 1
+        return {"choices": [{"message": {"content": "却说那将军勒马驻足，缓兵而退。"}}]}
+
+    client.app.state.llm_transport = SimpleNamespace(post_json=single_transport)
+    monkeypatch.setattr(
+        sc,
+        "_predict_style",
+        lambda model, text, class_names=None: ("吴承恩", 0, {"吴承恩": 0.9, "施耐庵": 0.1}),
+    )
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text="却说群雄逐鹿。"),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert calls["count"] == 1
+    assert body["retry_used"] is False
+    assert body["attempts"] == 1
+    assert body["retry_feedback"] is None
+    assert body["style_consistent"] is True
+    assert body["target_author_prob"] == pytest.approx(0.9)
+    _cleanup_radar(body)
+
+
+def test_corpus_fallback_missing_author(client, trained_model_dir, monkeypatch):
+    from backend.api import style_classifier as sc
+
+    corpus_dir = trained_model_dir / "empty_corpus"
+    corpus_dir.mkdir()
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: corpus_dir)
+    assert sc._corpus_fallback("未知作者") == ""
+    assert sc._corpus_fallback(None) == ""
 
 
 def test_load_model_called_once(client, trained_model_dir, monkeypatch):

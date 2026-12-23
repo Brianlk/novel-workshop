@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import re
+import uuid
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -37,6 +40,7 @@ class PipelineRequest(BaseModel):
     provider_id: str
     model: str
     api_key: str
+    requirement: str | None = None
     corpus_id: int | None = None
     reference_texts: list[str] = Field(default_factory=list)
     artifacts_dir: str | None = None
@@ -44,6 +48,235 @@ class PipelineRequest(BaseModel):
     max_tokens: int = 0
     temperature: float | None = None
     top_p: float | None = None
+
+
+_SOURCE_MAX_CHARS = 1500
+_CORPUS_FALLBACK_CHARS = 500
+_DEFAULT_LENGTH = "600-800 字"
+_DEFAULT_REQUIREMENT = (
+    f"请按上述范文的文风与叙事节奏，续写或仿写一段 {_DEFAULT_LENGTH} 的中文小说正文，"
+    "只输出正文，不要解释。"
+)
+_LENGTH_PATTERN = re.compile(r"\d+\s*[-~至到]\s*\d+\s*字")
+
+_STYLE_GUIDANCE: dict[str, str] = {
+    "罗贯中": (
+        "以史传叙事推进，多用短句与四字格；尽量写成一整段或最多 2 段，"
+        "每段 400-500 字以上，连续 20 句以上叙事；以句号和分号为主，"
+        "少用问号、感叹号和省略号；禁止使用‘我/你/他/她/们/自己/这/那’等现代代词，"
+        "一律用人物姓名、字号或文言称谓（如玄德、孟德、本初、其、之、此、彼、吾、汝）；"
+        "多用‘不、未、无、莫、非、勿’等文言否定；保留必要人物对话但不通篇对白。"
+    ),
+    "施耐庵": (
+        "采用通俗白话叙事，人物对白多、语言口语化且动作性强，"
+        "以言行推动情节；段落不宜过长（一段数句即可），多用逗号与短句，"
+        "对白占比低（约三成）、少用现代代词，保持《水浒传》式的市井豪放节奏。"
+    ),
+    "吴承恩": (
+        "采用神魔志怪笔法，韵散结合、想象夸张，穿插铺陈描写与奇幻对话；"
+        "段落偏短、每段十余句，对白与叙述各半，多用人物代词，"
+        "保持《西游记》式的灵动诙谐节奏。"
+    ),
+    "曹雪芹": (
+        "细腻描摹日常起居与人物情态，长句铺陈、用词雅致；"
+        "段落较长、每段约七八句，少用分号，人物对白生活化且占比高、贴合身份，"
+        "保持《红楼梦》式的含蓄绵密节奏。"
+    ),
+}
+
+
+def _style_guidance(author: str) -> str:
+    """按识别出的作者返回具体风格约束，未知作者给出通用约束。"""
+    return _STYLE_GUIDANCE.get(
+        author,
+        "严格贴合识别出的作者文风：句式、用词、对白占比与叙事节奏均与参考范文一致，"
+        "避免现代口语与出戏表达。",
+    )
+
+
+def _effective_requirement(requirement: str | None) -> str:
+    """用户未指定篇幅时默认 600-800 字，匹配训练切片长度以减少短文本统计偏差。"""
+    text = (requirement or "").strip()
+    if not text:
+        return _DEFAULT_REQUIREMENT
+    if _LENGTH_PATTERN.search(text):
+        return text
+    return f"{text}；篇幅 {_DEFAULT_LENGTH}，只输出正文，不要解释。"
+
+
+_CONSISTENCY_TARGET_PROB = 0.35
+_CONSISTENCY_TOP2_GAP = 0.15
+_CONSISTENCY_COSINE = 0.85
+
+
+def _cosine_similarity(a: Any, b: Any) -> float:
+    """计算两段 27 维特征向量的余弦相似度。"""
+    va = np.asarray(a, dtype=float)
+    vb = np.asarray(b, dtype=float)
+    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
+    if denom <= 0:
+        return 0.0
+    return float(np.dot(va, vb) / denom)
+
+
+def _evaluate_consistency(
+    original_author: str,
+    generated_distribution: Mapping[str, float],
+    original_vector: Any,
+    generated_vector: Any,
+) -> tuple[bool, str, float, float, int]:
+    """按 B1 判据评估生成文与原作者风格是否一致。
+
+    返回 (是否一致, 判定依据, 目标作者概率, 特征余弦相似度, 目标作者排名)。
+    满足 target_prob>=0.35 / 目标排名前2且与最高差<=0.15 / 余弦>=0.85 任一即通过。
+    """
+    scores = sorted(generated_distribution.items(), key=lambda item: -item[1])
+    target_prob = float(generated_distribution.get(original_author, 0.0))
+    rank = next(
+        (i + 1 for i, (name, _) in enumerate(scores) if name == original_author),
+        len(scores) + 1,
+    )
+    max_prob = float(scores[0][1]) if scores else 0.0
+    vector_cos = _cosine_similarity(original_vector, generated_vector)
+
+    if target_prob >= _CONSISTENCY_TARGET_PROB:
+        return True, f"target_prob={target_prob:.2f} >= {_CONSISTENCY_TARGET_PROB:.2f}", target_prob, vector_cos, rank
+    gap = max_prob - target_prob
+    if rank <= 2 and gap <= _CONSISTENCY_TOP2_GAP:
+        return True, f"rank={rank} <= 2 且 gap={gap:.2f} <= {_CONSISTENCY_TOP2_GAP:.2f}", target_prob, vector_cos, rank
+    if vector_cos >= _CONSISTENCY_COSINE:
+        return True, f"cosine={vector_cos:.2f} >= {_CONSISTENCY_COSINE:.2f}", target_prob, vector_cos, rank
+    return (
+        False,
+        f"target_prob={target_prob:.2f} < {_CONSISTENCY_TARGET_PROB:.2f}，"
+        f"rank={rank}，cosine={vector_cos:.2f} < {_CONSISTENCY_COSINE:.2f}",
+        target_prob,
+        vector_cos,
+        rank,
+    )
+
+
+@lru_cache(maxsize=8)
+def _author_feature_means(corpus_dir: str) -> dict[str, np.ndarray]:
+    """按训练切片参数计算语料中各作者的 27 维特征均值，供定量反馈引用目标值。"""
+    from backend.ml.dataset import slice_author_corpus, vectorize_samples
+
+    base = Path(corpus_dir)
+    if not base.is_dir():
+        return {}
+    texts: dict[str, str] = {}
+    for path in sorted(base.glob("*.txt")):
+        try:
+            texts[path.stem] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+    if not texts:
+        return {}
+    samples = slice_author_corpus(texts, target_chars=800, min_chars=200)
+    if not samples:
+        return {}
+    X, y, encoder = vectorize_samples(samples)
+    return {name: X[y == i].mean(axis=0) for i, name in enumerate(encoder.classes_)}
+
+
+def _quantitative_feedback(
+    *,
+    original_author: str,
+    generated_author: str,
+    target_prob: float,
+    vector_cos: float,
+    generated_vector: Any,
+    author_means: Mapping[str, np.ndarray],
+    fallback_target: Any,
+) -> str:
+    """按 Top 偏差维度给出带具体数值的修正反馈。"""
+    gen = np.asarray(generated_vector, dtype=float)
+    target = author_means.get(original_author)
+    target = np.asarray(target, dtype=float) if target is not None else np.asarray(fallback_target, dtype=float)
+    diff = np.abs(gen - target)
+    top = [int(i) for i in np.argsort(diff)[::-1][:4] if i < len(FEATURE_ORDER)]
+    gaps = "、".join(
+        f"{FEATURE_ORDER[i]}={gen[i]:.2f}（目标≈{target[i]:.2f}）" for i in top
+    )
+    return (
+        f"上一版被识别为 {generated_author}（目标 {original_author} "
+        f"目标概率 {target_prob * 100:.1f}%，余弦 {vector_cos:.2f}）。"
+        f"主要偏差：{gaps}。"
+        f"请写成一整段或最多 2 段、每段 400-500 字、连续 20 句以上，"
+        f"禁用现代代词，多用句号和分号，重写 {_DEFAULT_LENGTH}。"
+    )
+
+
+def _default_corpus_dir() -> Path:
+    """项目根目录下的 data/corpus，可被测试替换。"""
+    return Path(__file__).resolve().parents[2] / "data" / "corpus"
+
+
+def _corpus_fallback(author: str | None, chars: int = _CORPUS_FALLBACK_CHARS) -> str:
+    """按作者名从 data/corpus/<作者>.txt 取约 500 字作为参考片段兜底。"""
+    if not author:
+        return ""
+    path = _default_corpus_dir() / f"{author}.txt"
+    if not path.is_file():
+        return ""
+    try:
+        content = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+    if len(content) <= chars:
+        return content
+    start = (len(content) - chars) // 2
+    return content[start : start + chars].strip()
+
+
+def _save_radar(original: Any, generated: Any) -> str:
+    """把雷达图保存到 app_factory 挂载的 reports 目录，返回浏览器可访问的 URL。"""
+    from backend.viz.charts import plot_style_radar
+
+    reports_dir = Path("reports")
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"style_radar_{uuid.uuid4().hex}.png"
+    plot_style_radar(original, generated, reports_dir / filename)
+    return f"/reports/{filename}"
+
+
+def _build_prompt_text(
+    *,
+    source_excerpt: str,
+    author: str,
+    references: list[str],
+    requirement: str,
+    feedback: str | None = None,
+) -> str:
+    """组装包含作者风格约束、原文、参考片段与写作要求的提示词。"""
+    segments = [
+        PromptSegment(
+            kind="system_prefix",
+            content=(
+                f"你是中文写作助手，识别到的作者风格为 {author}。\n"
+                f"【风格约束】{_style_guidance(author)}\n"
+                f"【输入原文】\n{source_excerpt}"
+            ),
+        ),
+    ]
+    if references:
+        segments.append(
+            PromptSegment(
+                kind="example",
+                content="\n\n".join(references),
+                title="【参考片段】",
+                droppable=True,
+            )
+        )
+    constraint = f"{feedback}\n{requirement}" if feedback else requirement
+    segments.append(
+        PromptSegment(
+            kind="constraint",
+            content=constraint,
+            title="【写作要求】",
+        ),
+    )
+    return PromptBuilder(segments).build().text
 
 
 @lru_cache(maxsize=8)
@@ -106,7 +339,12 @@ def _predict_style(
 
 
 def _retrieve_similar(
-    session: Session, text: str, corpus_id: int | None, reference_texts: list[str], limit: int = 3
+    session: Session,
+    text: str,
+    corpus_id: int | None,
+    reference_texts: list[str],
+    author: str | None = None,
+    limit: int = 3,
 ) -> list[str]:
     results = list(reference_texts)
     if corpus_id is not None:
@@ -133,6 +371,10 @@ def _retrieve_similar(
                 item.content
                 for item in retriever.retrieve(text, candidates, query_metrics=StyleAnalyzer().analyze(text))
             )
+    if not results and author:
+        fallback = _corpus_fallback(author)
+        if fallback:
+            results.append(fallback)
     return results[:limit]
 
 
@@ -176,56 +418,83 @@ def style_pipeline(
     model = _get_model(request.artifacts_dir, request.name)
     class_names = _get_class_names(request.artifacts_dir, request.name)
     author, index, distribution = _predict_style(model, text, class_names)
-    references = _retrieve_similar(session, text, request.corpus_id, request.reference_texts)
+    references = _retrieve_similar(
+        session, text, request.corpus_id, request.reference_texts, author=author
+    )
 
-    segments = [
-        PromptSegment(
-            kind="system_prefix",
-            content=f"你是中文写作助手，请模仿下列文风创作：识别到的作者风格为 {author}。",
-        ),
-        PromptSegment(
-            kind="example",
-            content="\n\n".join(references),
-            title="【参考片段】",
-            droppable=True,
-        ),
-        PromptSegment(
-            kind="constraint",
-            content="只输出正文，不要解释；保留原文事实与逻辑。",
-        ),
-    ]
-    built = PromptBuilder(segments).build()
+    source_excerpt = text[:_SOURCE_MAX_CHARS]
+    requirement = _effective_requirement(request.requirement)
+    prompt_text = _build_prompt_text(
+        source_excerpt=source_excerpt,
+        author=author,
+        references=references,
+        requirement=requirement,
+    )
     client = ChatClient(request.provider_id, request.api_key, transport=transport)
-    completion = CompletionRequest(
-        messages=[ChatMessage(role="user", content=built.text)],
-        model=request.model,
-        max_tokens=request.max_tokens,
-        temperature=request.temperature,
-        top_p=request.top_p,
-    )
-    try:
-        result = client.complete(completion)
-    except LLMError as exc:
-        raise HTTPException(status_code=502, detail=f"LLM 调用失败：{exc}") from exc
-    if not result.text or not result.text.strip():
-        raise HTTPException(status_code=502, detail="LLM 返回正文为空，请检查模型或服务商响应")
 
-    generated_author, generated_index, generated_distribution = _predict_style(
-        model, result.text, class_names
-    )
+    def _complete(prompt: str) -> str:
+        completion = CompletionRequest(
+            messages=[ChatMessage(role="user", content=prompt)],
+            model=request.model,
+            max_tokens=request.max_tokens,
+            temperature=request.temperature,
+            top_p=request.top_p,
+        )
+        try:
+            response = client.complete(completion)
+        except LLMError as exc:
+            raise HTTPException(status_code=502, detail=f"LLM 调用失败：{exc}") from exc
+        if not response.text or not response.text.strip():
+            raise HTTPException(status_code=502, detail="LLM 返回正文为空，请检查模型或服务商响应")
+        return response.text
+
+    original_vector = vectorize(text)
+    author_means = _author_feature_means(str(_default_corpus_dir()))
+
+    def _assess(generated: str) -> tuple[str, int, dict[str, float], bool, str, float, float]:
+        gen_author, gen_index, gen_dist = _predict_style(model, generated, class_names)
+        consistent, reason, target_prob, vector_cos, _ = _evaluate_consistency(
+            author, gen_dist, original_vector, vectorize(generated)
+        )
+        return gen_author, gen_index, gen_dist, consistent, reason, target_prob, vector_cos
+
+    generated_text = _complete(prompt_text)
+    generated_author, generated_index, generated_distribution, style_consistent, consistency_reason, target_author_prob, vector_cosine = _assess(generated_text)
+    attempts = 1
+    retry_used = False
+    retry_feedback: str | None = None
+    if not style_consistent:
+        retry_used = True
+        attempts = 2
+        retry_feedback = _quantitative_feedback(
+            original_author=author,
+            generated_author=generated_author,
+            target_prob=target_author_prob,
+            vector_cos=vector_cosine,
+            generated_vector=vectorize(generated_text),
+            author_means=author_means,
+            fallback_target=original_vector,
+        )
+        retry_prompt = _build_prompt_text(
+            source_excerpt=source_excerpt,
+            author=author,
+            references=references,
+            requirement=requirement,
+            feedback=retry_feedback,
+        )
+        try:
+            candidate_text = _complete(retry_prompt)
+        except HTTPException:  # 修正重生成失败时保留第一版，避免整条链路失败
+            candidate_text = ""
+        if candidate_text.strip():
+            prompt_text = retry_prompt
+            generated_text = candidate_text
+            generated_author, generated_index, generated_distribution, style_consistent, consistency_reason, target_author_prob, vector_cosine = _assess(generated_text)
+
     radar_image: str | None = None
     radar_error: str | None = None
     try:
-        from backend.viz.charts import default_report_dir, plot_style_radar
-
-        store = ArtifactStore(request.artifacts_dir) if request.artifacts_dir else ArtifactStore()
-        radar_image = str(
-            plot_style_radar(
-                vectorize(text),
-                vectorize(result.text),
-                default_report_dir(store) / f"{request.name}_pipeline_radar.png",
-            )
-        )
+        radar_image = _save_radar(original_vector, vectorize(generated_text))
     except Exception as exc:  # 图表能力缺失不应使整条链路失败
         radar_error = str(exc)
 
@@ -237,11 +506,18 @@ def style_pipeline(
         "predicted_index": index,
         "class_names": class_names,
         "references": references,
-        "prompt": built.text,
-        "generated_text": result.text,
+        "prompt": prompt_text,
+        "generated_text": generated_text,
         "generated_author": generated_author,
         "generated_probabilities": generated_distribution,
         "generated_index": generated_index,
+        "style_consistent": style_consistent,
+        "consistency_reason": consistency_reason,
+        "target_author_prob": round(target_author_prob, 6),
+        "vector_cosine": round(vector_cosine, 6),
+        "retry_used": retry_used,
+        "attempts": attempts,
+        "retry_feedback": retry_feedback,
         "radar_image": radar_image,
         "radar_error": radar_error,
     }
