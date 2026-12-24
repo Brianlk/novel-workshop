@@ -68,9 +68,15 @@ _STYLE_GUIDANCE: dict[str, str] = {
         "多用‘不、未、无、莫、非、勿’等文言否定；保留必要人物对话但不通篇对白。"
     ),
     "施耐庵": (
-        "采用通俗白话叙事，人物对白多、语言口语化且动作性强，"
-        "以言行推动情节；段落不宜过长（一段数句即可），多用逗号与短句，"
-        "对白占比低（约三成）、少用现代代词，保持《水浒传》式的市井豪放节奏。"
+        "采用《水浒传》式白话动作叙事，以打斗与言行推进情节，节奏短促豪放；"
+        "段落偏短、每段约 250-320 字、每段 7-8 句，可穿插单句短段，"
+        "不要写成 450 字以上的绵密长段；以短句为主，长句占比不超过三成半，"
+        "避免‘一边…一边…心想…’式逗号串联的长定语与心理铺陈；"
+        "逗号密集（约 76/千字）、句号约 25/千字，适当使用分号（约 3/千字），"
+        "少用冒号、问号、感叹号；现代代词控制在约 14/千字，"
+        "人物多用姓名或绰号（如武松、鲁智深、那汉子）而非‘他/自己/这/那’指代；"
+        "少用‘会/能/该/须’等能愿动词、‘很/十分/极’等程度副词与‘因为/所以’因果铺陈；"
+        "引号与对白占比约三成，保留必要对话但不通篇你来我往。"
     ),
     "吴承恩": (
         "采用《西游记》章回体神魔志怪笔法，韵散结合，穿插诗词、偈语与对仗铺陈，"
@@ -108,11 +114,6 @@ def _effective_requirement(requirement: str | None) -> str:
     return f"{text}；篇幅 {_DEFAULT_LENGTH}，只输出正文，不要解释。"
 
 
-_CONSISTENCY_TARGET_PROB = 0.25
-_CONSISTENCY_TOP2_GAP = 0.15
-_CONSISTENCY_COSINE = 0.85
-
-
 def _cosine_similarity(a: Any, b: Any) -> float:
     """计算两段 27 维特征向量的余弦相似度。"""
     va = np.asarray(a, dtype=float)
@@ -128,15 +129,13 @@ def _evaluate_consistency(
     generated_distribution: Mapping[str, float],
     original_vector: Any,
     generated_vector: Any,
+    generated_author: str | None = None,
 ) -> tuple[bool, str, float, float, int]:
-    """评估生成文与原作者风格是否一致：禁止“top1 是别人却显示通过”。
+    """评估生成文与原作者风格是否一致：仅当 ELM top1 为目标作者才通过。
 
     返回 (是否一致, 判定依据, 目标作者概率, 特征余弦相似度, 目标作者排名)。
-    硬性下限（满足其一才可能通过）：
-    - target_prob >= 0.25；或
-    - 目标作者排名前 2 且与最高概率差 <= 0.15。
-    cosine>=0.85 不能单独通过，仅作为辅助说明；若仅余弦接近但分类器明显偏向他人，
-    判为不一致并在 reason 中写明 top1 作者与目标概率。
+    top1 是别人时无论 target_prob 多高、排名是否前 2、余弦多接近，一律判不一致，
+    reason 明确写出 top1 作者与目标作者及其概率。
     """
     scores = sorted(generated_distribution.items(), key=lambda item: -item[1])
     top1_author, max_prob = scores[0] if scores else ("", 0.0)
@@ -146,25 +145,24 @@ def _evaluate_consistency(
         len(scores) + 1,
     )
     vector_cos = _cosine_similarity(original_vector, generated_vector)
-    gap = max_prob - target_prob
 
-    if target_prob >= _CONSISTENCY_TARGET_PROB:
-        return True, f"target_prob={target_prob:.2f} >= {_CONSISTENCY_TARGET_PROB:.2f}", target_prob, vector_cos, rank
-    if rank <= 2 and gap <= _CONSISTENCY_TOP2_GAP:
-        return True, f"rank={rank} <= 2 且 gap={gap:.2f} <= {_CONSISTENCY_TOP2_GAP:.2f}", target_prob, vector_cos, rank
-    if vector_cos >= _CONSISTENCY_COSINE:
+    is_target_top1 = top1_author == original_author and (
+        generated_author is None or generated_author == original_author
+    )
+    if is_target_top1:
         return (
-            False,
-            f"特征余弦接近但分类器偏向{top1_author}，目标概率仅{target_prob * 100:.1f}%"
-            f"（cosine={vector_cos:.2f} >= {_CONSISTENCY_COSINE:.2f} 不足以单独通过）",
+            True,
+            f"ELM top1 为目标作者 {original_author}({max_prob * 100:.1f}%)",
             target_prob,
             vector_cos,
             rank,
         )
+    shown_top1 = generated_author or top1_author
+    shown_top1_prob = float(generated_distribution.get(shown_top1, max_prob))
     return (
         False,
-        f"target_prob={target_prob:.2f} < {_CONSISTENCY_TARGET_PROB:.2f}，"
-        f"rank={rank}，cosine={vector_cos:.2f} < {_CONSISTENCY_COSINE:.2f}",
+        f"ELM top1 为 {shown_top1}({shown_top1_prob * 100:.1f}%)，"
+        f"非目标作者 {original_author}({target_prob * 100:.1f}%)",
         target_prob,
         vector_cos,
         rank,
@@ -204,7 +202,13 @@ _RETRY_ACTION: dict[str, str] = {
         "平均句长 18-20 字、段落 200-250 字且每段 10-12 句，"
         "加入诗词偈语与对仗、保留人物对白与代词，多用感叹号与冒号、少用分号"
     ),
-    "施耐庵": "请用通俗白话、段落短、逗号与短句为主、多用动作口语对白",
+    "施耐庵": (
+        "请改用《水浒传》式短促动作叙事：段落约 250-320 字、每段 7-8 句，"
+        "以短句为主、长句占比不超过三成半，避免逗号串联的长定语与心理铺陈；"
+        "逗号密集、句号约 25/千字、适当用分号，现代代词控制在约 14/千字，"
+        "人物多用姓名绰号而非‘他/自己/这/那’，少用能愿动词与程度副词，"
+        "对白与引号占比约三成"
+    ),
     "曹雪芹": "请用长句铺陈、段落较长、对白生活化且占比高、少用分号",
 }
 
@@ -486,7 +490,7 @@ def style_pipeline(
     def _assess(generated: str) -> tuple[str, int, dict[str, float], bool, str, float, float]:
         gen_author, gen_index, gen_dist = _predict_style(model, generated, class_names)
         consistent, reason, target_prob, vector_cos, _ = _evaluate_consistency(
-            author, gen_dist, original_vector, vectorize(generated)
+            author, gen_dist, original_vector, vectorize(generated), gen_author
         )
         return gen_author, gen_index, gen_dist, consistent, reason, target_prob, vector_cos
 

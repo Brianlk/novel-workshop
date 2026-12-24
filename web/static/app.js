@@ -89,7 +89,8 @@ function renderPrediction(data) {
 function consistencyHtml(data) {
   if (typeof data.style_consistent !== "boolean") return "";
   const ok = data.style_consistent;
-  const label = ok ? "通过" : "未通过（重试后仍偏离）";
+  const top1 = data.generated_author || "其他作者";
+  const label = ok ? "通过" : `未通过（重试后仍偏向 ${top1}）`;
   const color = ok ? "#1a7f37" : "var(--danger)";
   return `
     <div class="consistency" style="border-left:4px solid ${color};padding:8px 12px;background:#f7f8fa;border-radius:6px;margin:8px 0;">
@@ -120,7 +121,7 @@ function renderPipeline(data) {
     <h4>生成文本</h4><pre class="generated-text" style="max-height:none;">${escapeHtml(data.generated_text)}</pre>
     ${consistencyHtml(data)}
     ${retryInfo}
-    <h4>ELM 对生成文的识别（仅作参考，不作一致性判定）</h4>
+    <h4>ELM 对生成文的识别明细</h4>
     <p>top1 作者：<strong>${escapeHtml(data.generated_author ?? "")}</strong></p>
     <div class="chips">${probabilityHtml(data.generated_probabilities)}</div>
     <h4>文风雷达图</h4>${radar}`;

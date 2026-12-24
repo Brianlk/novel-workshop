@@ -201,7 +201,9 @@ def test_style_guidance_and_effective_requirement():
     assert "史传叙事" in luo and "一整段" in luo
     assert "禁止使用" in luo and "句号和分号" in luo
     assert "对白占比低" not in luo
-    assert "对白多" in sc._style_guidance("施耐庵")
+    sn = sc._style_guidance("施耐庵")
+    assert "动作叙事" in sn and "长句占比不超过三成半" in sn
+    assert "现代代词控制在约 14/千字" in sn and "对白占比约三成" in sn
     wu = sc._style_guidance("吴承恩")
     assert "章回体" in wu and "神魔志怪" in wu
     assert "不用逗号" in wu and "每段约 10-12 句" in wu
@@ -216,40 +218,39 @@ def test_style_guidance_and_effective_requirement():
     assert sc._effective_requirement("写 400-500 字收尾") == "写 400-500 字收尾"
 
 
-def test_evaluate_consistency_three_branches():
+def test_evaluate_consistency_strict_top1():
     from backend.api import style_classifier as sc
 
     base = np.zeros(FEATURE_DIM)
     same = np.ones(FEATURE_DIM)
 
-    # 分支 a：target_prob >= 0.25
+    # top1 为目标作者：通过
     ok, reason, prob, cos, rank = sc._evaluate_consistency(
-        "罗贯中", {"罗贯中": 0.41, "施耐庵": 0.40, "吴承恩": 0.10, "曹雪芹": 0.09}, base, base
+        "罗贯中", {"罗贯中": 0.41, "施耐庵": 0.40, "吴承恩": 0.10, "曹雪芹": 0.09}, base, base, "罗贯中"
     )
-    assert ok is True and "target_prob=0.41 >= 0.25" in reason
+    assert ok is True and "ELM top1 为目标作者 罗贯中(41.0%)" in reason
     assert prob == pytest.approx(0.41) and rank == 1
 
-    # 分支 b：排名前 2 且与最高概率差 <= 0.15（余弦为 0，target_prob < 0.25）
+    # target_prob 高（0.335 >= 0.25）但 top1 是曹雪芹：一律不得通过
     ok, reason, prob, cos, rank = sc._evaluate_consistency(
-        "罗贯中", {"施耐庵": 0.36, "罗贯中": 0.24, "吴承恩": 0.20, "曹雪芹": 0.20}, base, same
-    )
-    assert ok is True and "rank=2" in reason and "gap=0.12 <= 0.15" in reason
-    assert prob == pytest.approx(0.24) and cos == pytest.approx(0.0)
-
-    # 分支 c 收紧：仅 cosine>=0.85 但 target_prob 低、top1 是别人，不得通过
-    ok, reason, prob, cos, rank = sc._evaluate_consistency(
-        "吴承恩", {"施耐庵": 0.47, "曹雪芹": 0.20, "罗贯中": 0.15, "吴承恩": 0.181}, same, same * 0.9
+        "施耐庵", {"曹雪芹": 0.373, "施耐庵": 0.335, "吴承恩": 0.152, "罗贯中": 0.140}, base, same, "曹雪芹"
     )
     assert ok is False
-    assert "特征余弦接近但分类器偏向施耐庵" in reason and "18.1%" in reason
-    assert prob == pytest.approx(0.181) and cos == pytest.approx(1.0) and rank == 3
+    assert "ELM top1 为 曹雪芹(37.3%)" in reason and "非目标作者 施耐庵(33.5%)" in reason
+    assert prob == pytest.approx(0.335) and rank == 2 and cos == pytest.approx(0.0)
 
-    # 三条均不满足（余弦也低）
-    ok, reason, prob, cos, _ = sc._evaluate_consistency(
-        "罗贯中", {"施耐庵": 0.92, "曹雪芹": 0.05, "吴承恩": 0.02, "罗贯中": 0.01}, base, same
+    # cosine>=0.85、排名前2、差值<=0.15，但 top1 是别人：不得通过
+    ok, reason, prob, cos, rank = sc._evaluate_consistency(
+        "施耐庵", {"曹雪芹": 0.40, "施耐庵": 0.33, "吴承恩": 0.15, "罗贯中": 0.12}, same, same * 0.9, "曹雪芹"
     )
-    assert ok is False and "target_prob=0.01 < 0.25" in reason
-    assert prob == pytest.approx(0.01) and cos == pytest.approx(0.0)
+    assert ok is False and "ELM top1 为 曹雪芹(40.0%)" in reason
+    assert prob == pytest.approx(0.33) and cos == pytest.approx(1.0) and rank == 2
+
+    # generated_author 与分布 top1 不一致时也不得通过
+    ok, reason, prob, cos, _ = sc._evaluate_consistency(
+        "施耐庵", {"曹雪芹": 0.60, "施耐庵": 0.30, "吴承恩": 0.06, "罗贯中": 0.04}, base, same, "施耐庵"
+    )
+    assert ok is False and "非目标作者 施耐庵(30.0%)" in reason
 
 
 def _cleanup_radar(body):
@@ -314,7 +315,7 @@ def test_pipeline_retry_when_generated_author_mismatches(client, trained_model_d
     assert body["generated_text"] == corrected_version
     assert body["generated_author"] == body["original_author"]
     assert body["style_consistent"] is True
-    assert "target_prob=0.90 >= 0.25" in body["consistency_reason"]
+    assert "ELM top1 为目标作者 吴承恩(90.0%)" in body["consistency_reason"]
     assert body["target_author_prob"] == pytest.approx(0.9)
     assert "600-800 字" in prompts[0] and "600-800 字" in prompts[1]
     # 定量反馈包含具体特征数值与目标均值
@@ -419,8 +420,8 @@ def test_pipeline_wu_only_cosine_no_retry_pass_forbidden(client, trained_model_d
     assert calls["count"] == 2
     assert body["retry_used"] is True and body["attempts"] == 2
     assert body["style_consistent"] is False
-    assert "特征余弦接近但分类器偏向施耐庵" in body["consistency_reason"]
-    assert "目标概率仅18.1%" in body["consistency_reason"]
+    assert "ELM top1 为 施耐庵(47.0%)" in body["consistency_reason"]
+    assert "非目标作者 吴承恩(18.1%)" in body["consistency_reason"]
     assert body["generated_author"] == "施耐庵"
     _cleanup_radar(body)
 
@@ -455,8 +456,118 @@ def test_pipeline_retry_still_inconsistent_returns_false(client, trained_model_d
     assert body["retry_used"] is True
     assert body["attempts"] == 2
     assert body["style_consistent"] is False
-    assert "target_prob=0.05 < 0.25" in body["consistency_reason"]
+    assert "ELM top1 为 施耐庵(95.0%)" in body["consistency_reason"]
+    assert "非目标作者 吴承恩(5.0%)" in body["consistency_reason"]
     assert body["retry_feedback"] and "func.pronoun_k=" in body["retry_feedback"]
+    _cleanup_radar(body)
+
+
+def test_pipeline_sn_target_prob_high_but_top1_cao_must_fail(client, trained_model_dir, monkeypatch):
+    """施耐庵场景：target_prob=0.335 高但 top1 曹雪芹 0.373，不得通过且触发定量重试。"""
+    from backend.api import style_classifier as sc
+
+    corpus_dir = trained_model_dir / "sn_corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "施耐庵.txt").write_text(
+        "武松把那大虫顶花皮揪住，一按按将下来，提起铁锤般拳头只顾打。" * 20,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: corpus_dir)
+
+    source_text = "却说武松在景阳冈上，见那大虫扑来，只一闪，闪在大虫背后。"
+    cao_version = "武松转身避开猛虎的扑击，心里暗暗吃惊，他心想自己若是失手便要葬身于此。"
+    responses = [cao_version, cao_version]
+    prompts: list[str] = []
+    calls = {"count": 0}
+
+    def transport(url, headers, payload, timeout):
+        prompts.append(payload["messages"][0]["content"])
+        content = responses[min(calls["count"], len(responses) - 1)]
+        calls["count"] += 1
+        return {"choices": [{"message": {"content": content}}]}
+
+    client.app.state.llm_transport = SimpleNamespace(post_json=transport)
+
+    def fake_predict_style(model, text, class_names=None):
+        if text == source_text:
+            return "施耐庵", 0, {"施耐庵": 0.9, "曹雪芹": 0.1}
+        return "曹雪芹", 1, {"曹雪芹": 0.373, "施耐庵": 0.335, "吴承恩": 0.152, "罗贯中": 0.140}
+
+    monkeypatch.setattr(sc, "_predict_style", fake_predict_style)
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=source_text),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["original_author"] == "施耐庵"
+    assert calls["count"] == 2
+    assert body["retry_used"] is True and body["attempts"] == 2
+    assert body["style_consistent"] is False
+    assert "ELM top1 为 曹雪芹(37.3%)" in body["consistency_reason"]
+    assert "非目标作者 施耐庵(33.5%)" in body["consistency_reason"]
+    assert body["generated_author"] == "曹雪芹"
+    assert body["target_author_prob"] == pytest.approx(0.335)
+    # 定量反馈针对施耐庵的可量化偏差维度并含短句/代词/分号指令
+    feedback = body["retry_feedback"]
+    assert feedback and "上一版被识别为 曹雪芹" in feedback
+    assert "（目标≈" in feedback and "现代代词控制在约 14/千字" in feedback
+    assert "长句占比不超过三成半" in feedback and "600-800 字" in feedback
+    assert feedback in prompts[1]
+    _cleanup_radar(body)
+
+
+def test_pipeline_sn_retry_first_cao_then_sn(client, trained_model_dir, monkeypatch):
+    """施耐庵第一次 top1 曹雪芹，重试后回到施耐庵：style_consistent=True。"""
+    from backend.api import style_classifier as sc
+
+    corpus_dir = trained_model_dir / "sn_corpus2"
+    corpus_dir.mkdir()
+    (corpus_dir / "施耐庵.txt").write_text(
+        "武松把那大虫顶花皮揪住，一按按将下来，提起铁锤般拳头只顾打。" * 20,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sc, "_default_corpus_dir", lambda: corpus_dir)
+
+    source_text = "却说武松在景阳冈上，见那大虫扑来，只一闪，闪在大虫背后。"
+    cao_version = "武松转身避开猛虎的扑击，心里暗暗吃惊，他心想自己若是失手便要葬身于此。"
+    sn_version = (
+        "武松见那大虫扑来，只一闪，闪在大虫背后；大虫把前爪搭地，腰胯一掀，"
+        "武松只一躲，躲在一边；大虫吼一声，把铁棒也似虎尾倒竖起来只一剪，"
+        "武松却又闪在一边，轮起梢棒尽平生气力劈将下来。"
+    )
+    responses = [cao_version, sn_version]
+    prompts: list[str] = []
+    calls = {"count": 0}
+
+    def transport(url, headers, payload, timeout):
+        prompts.append(payload["messages"][0]["content"])
+        content = responses[min(calls["count"], len(responses) - 1)]
+        calls["count"] += 1
+        return {"choices": [{"message": {"content": content}}]}
+
+    client.app.state.llm_transport = SimpleNamespace(post_json=transport)
+
+    def fake_predict_style(model, text, class_names=None):
+        if text == source_text or text == sn_version:
+            return "施耐庵", 0, {"施耐庵": 0.72, "曹雪芹": 0.14, "吴承恩": 0.08, "罗贯中": 0.06}
+        return "曹雪芹", 1, {"曹雪芹": 0.373, "施耐庵": 0.335, "吴承恩": 0.152, "罗贯中": 0.140}
+
+    monkeypatch.setattr(sc, "_predict_style", fake_predict_style)
+    response = client.post(
+        "/api/classify/style-pipeline",
+        json=_pipeline_payload(trained_model_dir, text=source_text),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert calls["count"] == 2
+    assert body["retry_used"] is True and body["attempts"] == 2
+    assert body["generated_text"] == sn_version
+    assert body["generated_author"] == "施耐庵"
+    assert body["style_consistent"] is True
+    assert "ELM top1 为目标作者 施耐庵(72.0%)" in body["consistency_reason"]
+    assert body["retry_feedback"] and "曹雪芹" in body["retry_feedback"]
+    assert body["retry_feedback"] in prompts[1]
     _cleanup_radar(body)
 
 
