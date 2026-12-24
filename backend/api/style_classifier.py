@@ -73,9 +73,13 @@ _STYLE_GUIDANCE: dict[str, str] = {
         "对白占比低（约三成）、少用现代代词，保持《水浒传》式的市井豪放节奏。"
     ),
     "吴承恩": (
-        "采用神魔志怪笔法，韵散结合、想象夸张，穿插铺陈描写与奇幻对话；"
-        "段落偏短、每段十余句，对白与叙述各半，多用人物代词，"
-        "保持《西游记》式的灵动诙谐节奏。"
+        "采用《西游记》章回体神魔志怪笔法，韵散结合，穿插诗词、偈语与对仗铺陈，"
+        "章末可缀‘且听下回分解’；行文尽量不用逗号，以句号、冒号、引号断句，"
+        "平均句长约 18-20 字、多用短句；段落长度约 200-250 字、每段约 10-12 句，"
+        "不要频繁单句分段；引号与对白占比约五成，保留人物对白，"
+        "多用‘行者、八戒、师父、我、你、他’等人物称谓与代词，"
+        "多用‘不、未、无、莫’等否定词与‘啊、呀、罢’语气词，"
+        "可适度使用感叹号与冒号，少用分号，保持灵动诙谐节奏。"
     ),
     "曹雪芹": (
         "细腻描摹日常起居与人物情态，长句铺陈、用词雅致；"
@@ -104,7 +108,7 @@ def _effective_requirement(requirement: str | None) -> str:
     return f"{text}；篇幅 {_DEFAULT_LENGTH}，只输出正文，不要解释。"
 
 
-_CONSISTENCY_TARGET_PROB = 0.35
+_CONSISTENCY_TARGET_PROB = 0.25
 _CONSISTENCY_TOP2_GAP = 0.15
 _CONSISTENCY_COSINE = 0.85
 
@@ -125,27 +129,38 @@ def _evaluate_consistency(
     original_vector: Any,
     generated_vector: Any,
 ) -> tuple[bool, str, float, float, int]:
-    """按 B1 判据评估生成文与原作者风格是否一致。
+    """评估生成文与原作者风格是否一致：禁止“top1 是别人却显示通过”。
 
     返回 (是否一致, 判定依据, 目标作者概率, 特征余弦相似度, 目标作者排名)。
-    满足 target_prob>=0.35 / 目标排名前2且与最高差<=0.15 / 余弦>=0.85 任一即通过。
+    硬性下限（满足其一才可能通过）：
+    - target_prob >= 0.25；或
+    - 目标作者排名前 2 且与最高概率差 <= 0.15。
+    cosine>=0.85 不能单独通过，仅作为辅助说明；若仅余弦接近但分类器明显偏向他人，
+    判为不一致并在 reason 中写明 top1 作者与目标概率。
     """
     scores = sorted(generated_distribution.items(), key=lambda item: -item[1])
+    top1_author, max_prob = scores[0] if scores else ("", 0.0)
     target_prob = float(generated_distribution.get(original_author, 0.0))
     rank = next(
         (i + 1 for i, (name, _) in enumerate(scores) if name == original_author),
         len(scores) + 1,
     )
-    max_prob = float(scores[0][1]) if scores else 0.0
     vector_cos = _cosine_similarity(original_vector, generated_vector)
+    gap = max_prob - target_prob
 
     if target_prob >= _CONSISTENCY_TARGET_PROB:
         return True, f"target_prob={target_prob:.2f} >= {_CONSISTENCY_TARGET_PROB:.2f}", target_prob, vector_cos, rank
-    gap = max_prob - target_prob
     if rank <= 2 and gap <= _CONSISTENCY_TOP2_GAP:
         return True, f"rank={rank} <= 2 且 gap={gap:.2f} <= {_CONSISTENCY_TOP2_GAP:.2f}", target_prob, vector_cos, rank
     if vector_cos >= _CONSISTENCY_COSINE:
-        return True, f"cosine={vector_cos:.2f} >= {_CONSISTENCY_COSINE:.2f}", target_prob, vector_cos, rank
+        return (
+            False,
+            f"特征余弦接近但分类器偏向{top1_author}，目标概率仅{target_prob * 100:.1f}%"
+            f"（cosine={vector_cos:.2f} >= {_CONSISTENCY_COSINE:.2f} 不足以单独通过）",
+            target_prob,
+            vector_cos,
+            rank,
+        )
     return (
         False,
         f"target_prob={target_prob:.2f} < {_CONSISTENCY_TARGET_PROB:.2f}，"
@@ -179,6 +194,21 @@ def _author_feature_means(corpus_dir: str) -> dict[str, np.ndarray]:
     return {name: X[y == i].mean(axis=0) for i, name in enumerate(encoder.classes_)}
 
 
+_RETRY_ACTION: dict[str, str] = {
+    "罗贯中": (
+        "请写成一整段或最多 2 段、每段 400-500 字、连续 20 句以上，"
+        "禁用现代代词，多用句号和分号"
+    ),
+    "吴承恩": (
+        "请改用《西游记》章回体：尽量不用逗号，以句号、冒号、引号断句，"
+        "平均句长 18-20 字、段落 200-250 字且每段 10-12 句，"
+        "加入诗词偈语与对仗、保留人物对白与代词，多用感叹号与冒号、少用分号"
+    ),
+    "施耐庵": "请用通俗白话、段落短、逗号与短句为主、多用动作口语对白",
+    "曹雪芹": "请用长句铺陈、段落较长、对白生活化且占比高、少用分号",
+}
+
+
 def _quantitative_feedback(
     *,
     original_author: str,
@@ -198,12 +228,14 @@ def _quantitative_feedback(
     gaps = "、".join(
         f"{FEATURE_ORDER[i]}={gen[i]:.2f}（目标≈{target[i]:.2f}）" for i in top
     )
+    action = _RETRY_ACTION.get(
+        original_author, "请严格贴合目标作者范文的句式、标点、段落与对白习惯"
+    )
     return (
         f"上一版被识别为 {generated_author}（目标 {original_author} "
         f"目标概率 {target_prob * 100:.1f}%，余弦 {vector_cos:.2f}）。"
         f"主要偏差：{gaps}。"
-        f"请写成一整段或最多 2 段、每段 400-500 字、连续 20 句以上，"
-        f"禁用现代代词，多用句号和分号，重写 {_DEFAULT_LENGTH}。"
+        f"{action}，重写 {_DEFAULT_LENGTH}。"
     )
 
 

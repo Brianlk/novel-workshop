@@ -93,7 +93,7 @@ function consistencyHtml(data) {
   const color = ok ? "#1a7f37" : "var(--danger)";
   return `
     <div class="consistency" style="border-left:4px solid ${color};padding:8px 12px;background:#f7f8fa;border-radius:6px;margin:8px 0;">
-      <p>风格一致性：<strong style="color:${color};">${label}</strong></p>
+      <p>风格一致性（目标作者 ${escapeHtml(data.original_author ?? data.author ?? "")}）：<strong style="color:${color};">${label}</strong></p>
       <p class="muted">判定依据：${escapeHtml(data.consistency_reason || "")}</p>
       <p class="muted">目标作者概率：${Number(data.target_author_prob ?? 0).toFixed(3)}；特征余弦相似度：${Number(data.vector_cosine ?? 0).toFixed(3)}</p>
     </div>`;
