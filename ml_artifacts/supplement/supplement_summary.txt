@@ -1,0 +1,20 @@
+ELM 补充实验摘要
+=================
+1. 参数复验（hidden=512 网格 + hidden=1024）：
+   augment_times=0: train_acc=0.946124 test_acc=0.914186 macro_f1=0.913175 weighted_f1=0.914832
+   augment_times=1: train_acc=0.945905 test_acc=0.917688 macro_f1=0.917089 weighted_f1=0.917971
+   augment_times=2: train_acc=0.944809 test_acc=0.924694 macro_f1=0.923932 weighted_f1=0.924790
+   train_ratio=0.6: train_acc=0.948598 test_acc=0.888792 macro_f1=0.890589 weighted_f1=0.888489
+   train_ratio=0.7: train_acc=0.947948 test_acc=0.903037 macro_f1=0.903529 weighted_f1=0.902715
+   train_ratio=0.8: train_acc=0.945905 test_acc=0.917688 macro_f1=0.917089 weighted_f1=0.917971
+   hidden=1024: train_acc=0.973062 test_acc=0.879159 macro_f1=0.880140 weighted_f1=0.879519
+2. 多种子（42,1,2,3,4）：
+   test_acc = 0.899825 ± 0.012893
+   macro_f1 = 0.900817 ± 0.011455
+3. 扩增：倍数=1 仅作用于训练集，2283→4566 条，测试集保持原始 571 条。
+4. 四位作者闭环原文识别：
+   吴承恩: top1=吴承恩 target_prob=0.3818 cosine=1.0000 一致=True
+   施耐庵: top1=施耐庵 target_prob=0.4408 cosine=1.0000 一致=True
+   曹雪芹: top1=曹雪芹 target_prob=0.4007 cosine=1.0000 一致=True
+   罗贯中: top1=罗贯中 target_prob=0.3623 cosine=1.0000 一致=True
+5. 模型：136676 B，可训练参数 16384，edge 实测 1.659 ms（含 27 维特征提取 + ELM 前向推理，不含加载）。

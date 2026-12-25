@@ -1,0 +1,283 @@
+{
+  "parameter_recheck": [
+    {
+      "param": "augment_times",
+      "param_value": 0,
+      "hidden": 512,
+      "augment_times": 0,
+      "train_ratio": 0.8,
+      "seed": 42,
+      "train_accuracy": 0.946124,
+      "test_accuracy": 0.914186,
+      "macro_f1": 0.913175,
+      "weighted_f1": 0.914832
+    },
+    {
+      "param": "augment_times",
+      "param_value": 1,
+      "hidden": 512,
+      "augment_times": 1,
+      "train_ratio": 0.8,
+      "seed": 42,
+      "train_accuracy": 0.945905,
+      "test_accuracy": 0.917688,
+      "macro_f1": 0.917089,
+      "weighted_f1": 0.917971
+    },
+    {
+      "param": "augment_times",
+      "param_value": 2,
+      "hidden": 512,
+      "augment_times": 2,
+      "train_ratio": 0.8,
+      "seed": 42,
+      "train_accuracy": 0.944809,
+      "test_accuracy": 0.924694,
+      "macro_f1": 0.923932,
+      "weighted_f1": 0.92479
+    },
+    {
+      "param": "train_ratio",
+      "param_value": 0.6,
+      "hidden": 512,
+      "augment_times": 1,
+      "train_ratio": 0.6,
+      "seed": 42,
+      "train_accuracy": 0.948598,
+      "test_accuracy": 0.888792,
+      "macro_f1": 0.890589,
+      "weighted_f1": 0.888489
+    },
+    {
+      "param": "train_ratio",
+      "param_value": 0.7,
+      "hidden": 512,
+      "augment_times": 1,
+      "train_ratio": 0.7,
+      "seed": 42,
+      "train_accuracy": 0.947948,
+      "test_accuracy": 0.903037,
+      "macro_f1": 0.903529,
+      "weighted_f1": 0.902715
+    },
+    {
+      "param": "train_ratio",
+      "param_value": 0.8,
+      "hidden": 512,
+      "augment_times": 1,
+      "train_ratio": 0.8,
+      "seed": 42,
+      "train_accuracy": 0.945905,
+      "test_accuracy": 0.917688,
+      "macro_f1": 0.917089,
+      "weighted_f1": 0.917971
+    },
+    {
+      "param": "hidden",
+      "param_value": 1024,
+      "hidden": 1024,
+      "augment_times": 1,
+      "train_ratio": 0.8,
+      "seed": 42,
+      "train_accuracy": 0.973062,
+      "test_accuracy": 0.879159,
+      "macro_f1": 0.88014,
+      "weighted_f1": 0.879519
+    }
+  ],
+  "multiseed": {
+    "params": {
+      "hidden": 512,
+      "augment_times": 1,
+      "train_ratio": 0.8
+    },
+    "runs": [
+      {
+        "seed": 42,
+        "test_accuracy": 0.917688,
+        "macro_f1": 0.917089
+      },
+      {
+        "seed": 1,
+        "test_accuracy": 0.90718,
+        "macro_f1": 0.906773
+      },
+      {
+        "seed": 2,
+        "test_accuracy": 0.884413,
+        "macro_f1": 0.887879
+      },
+      {
+        "seed": 3,
+        "test_accuracy": 0.89317,
+        "macro_f1": 0.89352
+      },
+      {
+        "seed": 4,
+        "test_accuracy": 0.896673,
+        "macro_f1": 0.898824
+      }
+    ],
+    "test_accuracy_mean": 0.899825,
+    "test_accuracy_std": 0.012893,
+    "macro_f1_mean": 0.900817,
+    "macro_f1_std": 0.011455
+  },
+  "augmentation": {
+    "augment_times": 1,
+    "n_samples": 2854,
+    "n_train_raw": 2283,
+    "n_train_augmented": 4566,
+    "n_test": 571,
+    "operations": [
+      "augment_text(text, rng, synonym_rate=0.1, shuffle=True)",
+      "synonym_replace：以 rate=0.1 概率把 _SYNONYMS 中 10 组词替换为同义词（如高兴→喜悦、忽然→骤然）",
+      "shuffle_sentences：按中文句末标点 [。！？!?；;]+ 切分后随机重排句子并保留各句标点",
+      "paraphrase_roundtrip = shuffle_sentences(synonym_replace(...))，离线不访问外部翻译接口",
+      "perturb_features（特征层高斯扰动）在 augment_training_samples 中未被调用"
+    ],
+    "callsite": "backend/ml/train_elm.py:126 train_samples = augment_training_samples(train_samples, args.augment_times, args.seed)；位于 stratified_split 之后，仅作用于 train_samples，test_samples 未经过扩增。",
+    "conclusion": "扩增倍数=1 表示对每条原始训练样本额外生成 1 条增强文本（训练集由 2283 条变为 4566 条，即 2 倍），只作用于训练集；测试集保持原始 571 条不变，故不存在测试集泄漏。"
+  },
+  "closed_loop": [
+    {
+      "file": "吴承恩.txt",
+      "target_author": "吴承恩",
+      "top1": "吴承恩",
+      "original_probabilities": {
+        "吴承恩": 0.381802,
+        "施耐庵": 0.199647,
+        "曹雪芹": 0.237902,
+        "罗贯中": 0.180649
+      },
+      "target_prob": 0.381802,
+      "vector_cosine": 1.0,
+      "style_consistent": true,
+      "generated_author": "吴承恩",
+      "attempts": 1
+    },
+    {
+      "file": "施耐庵.txt",
+      "target_author": "施耐庵",
+      "top1": "施耐庵",
+      "original_probabilities": {
+        "吴承恩": 0.172637,
+        "施耐庵": 0.440752,
+        "曹雪芹": 0.186777,
+        "罗贯中": 0.199834
+      },
+      "target_prob": 0.440752,
+      "vector_cosine": 1.0,
+      "style_consistent": true,
+      "generated_author": "施耐庵",
+      "attempts": 1
+    },
+    {
+      "file": "曹雪芹.txt",
+      "target_author": "曹雪芹",
+      "top1": "曹雪芹",
+      "original_probabilities": {
+        "吴承恩": 0.18262,
+        "施耐庵": 0.275331,
+        "曹雪芹": 0.400689,
+        "罗贯中": 0.14136
+      },
+      "target_prob": 0.400689,
+      "vector_cosine": 1.0,
+      "style_consistent": true,
+      "generated_author": "曹雪芹",
+      "attempts": 1
+    },
+    {
+      "file": "罗贯中.txt",
+      "target_author": "罗贯中",
+      "top1": "罗贯中",
+      "original_probabilities": {
+        "吴承恩": 0.188731,
+        "施耐庵": 0.236569,
+        "曹雪芹": 0.212451,
+        "罗贯中": 0.36225
+      },
+      "target_prob": 0.36225,
+      "vector_cosine": 1.0,
+      "style_consistent": true,
+      "generated_author": "罗贯中",
+      "attempts": 1
+    }
+  ],
+  "model_size": {
+    "file": "D:\\FE-T\\FE-T-main\\ml_artifacts\\style_elm.npz",
+    "file_bytes": 136676,
+    "trainable_params": 16384,
+    "arrays": {
+      "W": {
+        "shape": [
+          27,
+          512
+        ],
+        "dtype": "float64",
+        "count": 13824,
+        "nbytes": 110592
+      },
+      "b": {
+        "shape": [
+          1,
+          512
+        ],
+        "dtype": "float64",
+        "count": 512,
+        "nbytes": 4096
+      },
+      "beta": {
+        "shape": [
+          512,
+          4
+        ],
+        "dtype": "float64",
+        "count": 2048,
+        "nbytes": 16384
+      },
+      "classes": {
+        "shape": [
+          4
+        ],
+        "dtype": "int64",
+        "count": 4,
+        "nbytes": 32
+      },
+      "n_hidden": {
+        "shape": [],
+        "dtype": "int64",
+        "count": 1,
+        "nbytes": 8
+      },
+      "seed": {
+        "shape": [],
+        "dtype": "int64",
+        "count": 1,
+        "nbytes": 8
+      },
+      "feature_order": {
+        "shape": [
+          27
+        ],
+        "dtype": "<U33",
+        "count": 27,
+        "nbytes": 3564
+      },
+      "feature_version": {
+        "shape": [],
+        "dtype": "int64",
+        "count": 1,
+        "nbytes": 8
+      }
+    },
+    "edge_latency_ms_runs": [
+      1.787,
+      1.672,
+      1.518
+    ],
+    "edge_latency_ms_mean": 1.659,
+    "latency_scope": "0.9 ms 口径来自 edge/pi_run.py 的 infer()：计时起点在 vectorize(text) 之前、终点在 model.predict + predict_proba 之后，即 CPU 上含 27 维特征提取 + ELM 前向推理的单次耗时，不含模型加载（load_model 在计时之外）、不含数据库与 LLM 调用。"
+  }
+}
