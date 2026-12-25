@@ -37,7 +37,7 @@
 
 单进程架构：`desktop.main` 启动时在同一进程内拉起 FastAPI（uvicorn 运行于 QThread），UI 通过本机回环地址的 REST API 与服务层通信。
 
-## 安装依赖
+## 安装依赖//
 
 需要 Python 3.10 或更高版本：
 

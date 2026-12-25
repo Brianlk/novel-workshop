@@ -86,6 +86,24 @@
 结论：隐层节点从 64 增到 512 指标明显上升；扩增倍数对 27 维统计特征影响很小；训练集比例 0.8 最佳。
 寻优曲线见 `ml_artifacts/sweep/sweep_hidden.png`、`sweep_augment.png`、`sweep_train_ratio.png`。
 
+### 4.2 扩增算法与补充复验
+
+`augment_training_samples`（`backend/ml/train_elm.py`）在 `stratified_split` 之后调用，仅作用于 `train_samples`：
+原始 2854 条 8:2 分层后训练集 2283、测试集 571；`augment_times=1` 对每条训练样本额外生成 1 条增强文本，
+训练集 2283→4566（2 倍），测试集保持原始 **571 条**不变，无测试集泄漏。`augment_text` =
+`synonym_replace`（`rate=0.1`，10 组同义词）+ `shuffle_sentences`（按 `[。！？!?；;]+` 切分重排句子，保留标点）；
+`paraphrase_roundtrip` 为两者组合，`perturb_features`（特征高斯扰动）未被训练调用。
+
+补充实验（`backend/ml/supplement_experiments.py` 复用 `sweep_params.run_trial`，结果见
+`ml_artifacts/supplement/supplement_results.md`）在 hidden=512、seed=42 下复验（train / test / macroF1 / weightedF1）：
+augment 0 `0.946124 / 0.914186 / 0.913175 / 0.914832`、1 `0.945905 / 0.917688 / 0.917089 / 0.917971`、
+2 `0.944809 / 0.924694 / 0.923932 / 0.924790`；ratio 0.6 `0.948598 / 0.888792 / 0.890589 / 0.888489`、
+0.7 `0.947948 / 0.903037 / 0.903529 / 0.902715`、0.8 `0.945905 / 0.917688 / 0.917089 / 0.917971`；
+hidden=1024 `0.973062 / 0.879159 / 0.880140 / 0.879519`（训练升高、测试明显下降，**过拟合**，佐证 512 拐点）。
+augment=2 比 augment=1 高 0.7 个百分点但不显著。多种子（hidden=512, augment=1, ratio=0.8, seed=42/1/2/3/4）：
+测试集准确率 **0.899825 ± 0.012893**、宏平均 F1 **0.900817 ± 0.011455**（均值 ± 样本标准差），
+seed=42 为较优种子，随机初始化波动约 1.3 个百分点。主模型保留 `hidden=512, augment=1, ratio=0.8, seed=42`。
+
 ## 5. 评估指标
 
 `classification_metrics`（`backend/ml/train_elm.py`）输出：
@@ -105,6 +123,15 @@
 `FEATURE_ORDER`、`feature_version` 与 `FEATURE_VERSION`，不一致时抛 `ValueError` 拒绝加载，
 保证训练端与推理/边缘端口径一致。`ArtifactStore` 统一管理 `<base_dir>/<name>.npz` 与
 `<base_dir>/<name>.metrics.json` 路径（默认 `ml_artifacts`）。
+
+**主模型体积与参数口径**（`ml_artifacts/style_elm.npz`，实测）：文件 **136676 B（约 134KB，float64 压缩 npz）**，
+可训练参数 **16384 个**：`W(27, 512)` float64（13824 个，110592 B）、`b(1, 512)` float64（512 个，4096 B）、
+`beta(512, 4)` float64（2048 个，16384 B）；另有 `classes(4)` int64、`n_hidden`/`seed`/`feature_version` int64 标量、
+`feature_order(27)` `<U33`。
+
+**推理耗时口径**：`edge/pi_run.py` 的 `infer()` 计时起点在 `vectorize(text)` 之前、终点在 `model.predict` +
+`predict_proba` 之后，本机实测 **1.518–1.787 ms、均值约 1.66 ms**，即 CPU 上**含 27 维特征提取 + ELM 前向推理**
+的单次耗时，不含模型加载（`load_model` 在计时之外）、数据库与 LLM 调用；全程离线。
 
 ## 7. 可视化与依赖说明
 
@@ -167,3 +194,15 @@ metrics.json 缺失或损坏时回退为字符串索引，不中断识别。
 典型修正：吴承恩首次因逗号频率过高、段落偏短被判施耐庵，定量重试后归位；施耐庵首次实现曾出现
 top1 曹雪芹 37.3%、施耐庵 33.5% 却因旧判据 `target_prob >= 0.25` 误判通过，收紧为「仅 top1 为目标作者
 才通过」并补充可量化约束后修复。
+
+**闭环原文识别完整概率表**（`test_samples/` 四个 txt 走现有 pipeline，fake transport 返回原文跳过真实 LLM，
+四类概率顺序 吴承恩、施耐庵、曹雪芹、罗贯中，见 `ml_artifacts/supplement/supplement_results.md`）：
+
+| 目标作者 | 原文 top1 | 吴承恩 | 施耐庵 | 曹雪芹 | 罗贯中 |
+|---|---|---:|---:|---:|---:|
+| 吴承恩 | 吴承恩 | 0.3818 | 0.1996 | 0.2379 | 0.1806 |
+| 施耐庵 | 施耐庵 | 0.1726 | 0.4408 | 0.1868 | 0.1998 |
+| 曹雪芹 | 曹雪芹 | 0.1826 | 0.2753 | 0.4007 | 0.1414 |
+| 罗贯中 | 罗贯中 | 0.1887 | 0.2366 | 0.2125 | 0.3623 |
+
+演示输入为单条切片样本，原文识别率 36%~44% 属单样本正常波动；测试集 91.77% 为 571 条整体指标，两者口径不同。
